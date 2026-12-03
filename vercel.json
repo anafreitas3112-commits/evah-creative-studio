@@ -1,16 +1,1 @@
-{
-  "functions": {
-    "api/agency.js": {
-      "maxDuration": 120
-    },
-    "api/research.js": {
-      "maxDuration": 120
-    },
-    "api/refine-copy.js": {
-      "maxDuration": 60
-    },
-    "api/meta-connection.js": {
-      "maxDuration": 60
-    }
-  }
-}
+{"functions":{"api/agency.js":{"maxDuration":120},"api/research.js":{"maxDuration":120},"api/refine-copy.js":{"maxDuration":60},"api/meta-connection.js":{"maxDuration":60}}}
