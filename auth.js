@@ -7,7 +7,7 @@
   "use strict";
   var BASE = "https://zqdyytelznxaceadtooh.supabase.co";
   var KEY = "sb_publishable_TCz4U5qlzz1Sj64a9q2P8g_pXUKKs5s";
-  var STORE = "evah-agencia-sessao";
+  var STORE = "evah-agencia-sessao", STORE_UN = "evah-agencia-unidade";
   var sessao = null, conta = null, renovando = null;
 
   function ler() { try { return JSON.parse(localStorage.getItem(STORE) || "null"); } catch (e) { return null; } }
@@ -32,7 +32,9 @@
     return renovando;
   }
 
+  function unidadeSalva() { try { return localStorage.getItem(STORE_UN); } catch (e) { return null; } }
   async function chamarConta(corpo) {
+    corpo = Object.assign({ unidade: (conta && conta.unidade) || unidadeSalva() }, corpo);
     var r = await fetch(BASE + "/functions/v1/agencia-conta", {
       method: "POST",
       headers: { apikey: KEY, Authorization: "Bearer " + (await token()), "Content-Type": "application/json" },
@@ -46,6 +48,7 @@
 
   function sair() {
     var s = sessao; gravar(null); conta = null;
+    var box = document.getElementById("evahConta"); if (box) box.remove();
     if (s) fetch(BASE + "/auth/v1/logout", { method: "POST", headers: { apikey: KEY, Authorization: "Bearer " + s.access_token } }).catch(function () {});
     mostrarLogin();
   }
@@ -126,14 +129,51 @@
     s1.focus();
   }
 
+  function mostrarAlterarSenha() {
+    var f = document.createElement("form"); camada().appendChild(f);
+    el("b", "evah.", f, "logo");
+    el("h2", "Alterar senha", f);
+    el("p", "Esta senha vale para todos os sistemas Evah em que você tem acesso.", f);
+    var atual = campo(f, "Senha atual", "password", "current-password");
+    var s1 = campo(f, "Nova senha", "password", "new-password");
+    var s2 = campo(f, "Repita a nova senha", "password", "new-password");
+    el("small", "Mínimo de 8 caracteres, com letras e números.", f);
+    var erro = el("p", "", f, "erro");
+    var b = el("button", "Salvar nova senha", f); b.type = "submit";
+    var v = el("button", "Cancelar", f); v.type = "button"; v.style.background = "white"; v.style.color = "#173b34"; v.style.border = "1px solid #b9c9bf";
+    v.onclick = function () { var c = document.getElementById("evahAuth"); c.hidden = true; c.replaceChildren(); };
+    f.onsubmit = async function (ev) {
+      ev.preventDefault(); erro.textContent = "";
+      if (s1.value !== s2.value) { erro.textContent = "As senhas novas não são iguais."; return; }
+      if (s1.value.length < 8 || !/[A-Za-z]/.test(s1.value) || !/[0-9]/.test(s1.value)) { erro.textContent = "Use pelo menos 8 caracteres, com letras e números."; return; }
+      b.disabled = true;
+      try {
+        await chamarConta({ acao: "alterar_senha", senha_atual: atual.value, senha: s1.value });
+        f.replaceChildren(); el("b", "evah.", f, "logo"); el("h2", "Senha alterada", f); el("p", "Sua nova senha já está valendo.", f);
+        var ok = el("button", "Continuar", f); ok.type = "button"; ok.onclick = v.onclick;
+      } catch (e) { erro.textContent = e.message; }
+      finally { atual.value = ""; s1.value = ""; s2.value = ""; b.disabled = false; }
+    };
+    atual.focus();
+  }
+
   function liberar() {
     var c = document.getElementById("evahAuth"); if (c) { c.hidden = true; c.replaceChildren(); }
     var header = document.querySelector("header");
     if (header && !document.getElementById("evahConta")) {
       var box = document.createElement("div"); box.id = "evahConta";
       el("span", conta.nome, box);
-      if (conta.papel === "admin" && !/equipe\.html$/.test(location.pathname)) { var a = el("a", "Equipe", box); a.href = "/equipe.html"; }
+      if (conta.unidades && conta.unidades.length > 1) {
+        var sel = document.createElement("select"); sel.title = "Unidade";
+        sel.style.cssText = "width:auto;margin:0;padding:6px;border-radius:8px";
+        conta.unidades.forEach(function (u) { var o = document.createElement("option"); o.value = u.slug; o.textContent = u.nome; sel.appendChild(o); });
+        sel.value = conta.unidade;
+        sel.onchange = function () { try { localStorage.setItem(STORE_UN, sel.value); } catch (e) {} location.reload(); };
+        box.appendChild(sel);
+      } else if (conta.unidades && conta.unidades[0]) el("small", conta.unidades[0].nome, box);
+      if ((conta.papel === "admin" || conta.papel === "rede") && !/equipe\.html$/.test(location.pathname)) { var a = el("a", "Equipe", box); a.href = "/equipe.html"; }
       if (/equipe\.html$/.test(location.pathname)) { var v = el("a", "Campanhas", box); v.href = "/"; }
+      var t = el("button", "Alterar senha", box); t.type = "button"; t.onclick = mostrarAlterarSenha;
       var s = el("button", "Sair", box); s.type = "button"; s.onclick = sair;
       header.appendChild(box);
     }
@@ -141,12 +181,12 @@
   }
 
   async function entrar() {
-    try { conta = await chamarConta({ acao: "eu" }); }
+    try { conta = await chamarConta({ acao: "eu" }); try { localStorage.setItem(STORE_UN, conta.unidade); } catch (e) {} }
     catch (e) { var m = e.message; gravar(null); mostrarLogin(m); return; }
     conta.trocar_senha ? mostrarTrocaSenha() : liberar();
   }
 
-  window.evahAuth = { token: token, conta: function () { return conta; }, chamarConta: chamarConta, sair: sair };
+  window.evahAuth = { token: token, conta: function () { return conta; }, chamarConta: chamarConta, sair: sair, alterarSenha: mostrarAlterarSenha };
 
   sessao = ler();
   // A tela de login cobre o app desde o primeiro instante.

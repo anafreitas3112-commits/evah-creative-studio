@@ -2,7 +2,7 @@ import json, subprocess, time, sys
 from playwright.sync_api import sync_playwright
 ROOT=sys.argv[1]
 srv=subprocess.Popen(['python3','-m','http.server','8765','-d',ROOT],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); time.sleep(1)
-estado={'trocar':True,'senha_definida':None,'api_auth':None,'meta_auth':None}
+estado={'trocar':True,'senha_definida':None,'api_auth':None,'meta_auth':None,'alterada':None,'papel':'admin','unidades_pedidas':[]}
 SB='https://zqdyytelznxaceadtooh.supabase.co'
 def rota(route):
     r=route.request; u=r.url
@@ -16,9 +16,15 @@ def rota(route):
     if '/functions/v1/agencia-conta' in u:
         b=json.loads(r.post_data)
         assert r.headers.get('authorization')=='Bearer TOK1'
-        if b['acao']=='eu': return route.fulfill(status=200,headers=h,body=json.dumps({'nome':'Ana Teste','email':'ana@x.com','unidade':'indaiatuba','papel':'admin','trocar_senha':estado['trocar']}))
+        estado['unidades_pedidas'].append(b.get('unidade'))
+        uns=[{'slug':'indaiatuba','nome':'Indaiatuba'}]+([{'slug':'itu','nome':'Itu'}] if estado['papel']=='rede' else [])
+        un=b.get('unidade') if any(x['slug']==b.get('unidade') for x in uns) else 'indaiatuba'
+        if b['acao']=='eu': return route.fulfill(status=200,headers=h,body=json.dumps({'nome':'Ana Teste','email':'ana@x.com','unidade':un,'papel':estado['papel'],'unidades':uns,'trocar_senha':estado['trocar']}))
+        if b['acao']=='alterar_senha':
+            if b['senha_atual']!='NovaSenha123': return route.fulfill(status=400,headers=h,body=json.dumps({'erro':'A senha atual está incorreta.'}))
+            estado['alterada']=b['senha']; return route.fulfill(status=200,headers=h,body='{"ok":true}')
         if b['acao']=='definir_senha': estado['senha_definida']=b['senha']; estado['trocar']=False; return route.fulfill(status=200,headers=h,body='{"ok":true}')
-        if b['acao']=='equipe_listar': return route.fulfill(status=200,headers=h,body=json.dumps({'unidade':'indaiatuba','usuarios':[{'user_id':'1','nome':'Ana Teste','email':'ana@x.com','papel':'admin','ativo':True,'trocar_senha':False,'ultimo_acesso':None},{'user_id':'2','nome':'Bia','email':'bia@x.com','papel':'admin','ativo':True,'trocar_senha':True,'ultimo_acesso':None}]}))
+        if b['acao']=='equipe_listar': return route.fulfill(status=200,headers=h,body=json.dumps({'unidade':un,'unidade_nome':un.title(),'papel':estado['papel'],'pessoas':[{'user_id':'1','nome':'Ana Teste','email':'ana@x.com','papel':'admin','ativo':True,'trocar_senha':False,'ultimo_acesso':None},{'user_id':'2','nome':'Bia','email':'bia@x.com','papel':'equipe','ativo':True,'trocar_senha':True,'ultimo_acesso':None}]}))
         if b['acao']=='equipe_cadastrar': return route.fulfill(status=200,headers=h,body=json.dumps({'user_id':'3','email':b['email'],'senha_provisoria':'Abc23xyzQ9'}))
     return route.fulfill(status=404,headers=h,body='{}')
 def api(route):
@@ -49,7 +55,15 @@ with sync_playwright() as p:
     assert estado['meta_auth']=='Bearer TOK1'; print('8 etapa Meta sem senha, usando o token ok')
     pg.goto('http://localhost:8765/equipe.html'); pg.wait_for_selector('text=Aguardando primeiro acesso'); print('9 Equipe lista a unidade ok')
     pg.fill('#nome','Carla'); pg.fill('#email','carla@x.com'); pg.click('#cadastrar'); pg.wait_for_selector('code:has-text("Abc23xyzQ9")'); print('10 cadastro mostra senha provisória ok')
-    pg.click('#evahConta button:has-text("Sair")'); pg.wait_for_selector('#evahAuth >> text=Entrar'); print('11 sair volta ao login ok')
+    pg.click('#evahConta button:has-text("Alterar senha")'); ins=pg.locator('#evahAuth input[type=password]')
+    ins.nth(0).fill('errada1'); ins.nth(1).fill('Outra4567'); ins.nth(2).fill('Outra4567'); pg.click('#evahAuth button[type=submit]')
+    pg.wait_for_selector('#evahAuth .erro:has-text("incorreta")'); print('12 alterar senha: senha atual errada recusada ok')
+    ins.nth(0).fill('NovaSenha123'); ins.nth(1).fill('Outra4567'); ins.nth(2).fill('Outra4567'); pg.click('#evahAuth button[type=submit]')
+    pg.wait_for_selector('text=Senha alterada'); assert estado['alterada']=='Outra4567'; pg.click('#evahAuth button:has-text("Continuar")'); assert not pg.locator('#evahAuth').is_visible(); print('13 alterar senha ok')
+    estado['papel']='rede'; pg.goto('http://localhost:8765/'); pg.wait_for_selector('#evahConta select')
+    pg.select_option('#evahConta select','itu'); pg.wait_for_selector('#evahConta select'); pg.wait_for_timeout(300)
+    assert pg.eval_on_selector('#evahConta select','e=>e.value')=='itu' and estado['unidades_pedidas'][-1]=='itu'; print('14 rede troca de unidade ok')
+    pg.click('#evahConta button:has-text("Sair")'); pg.wait_for_selector('#evahAuth >> text=Entrar'); print('15 sair volta ao login ok')
     pg.screenshot(path='/home/claude/testes/login.png')
     b.close()
 srv.terminate()
