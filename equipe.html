@@ -1,0 +1,41 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Equipe · Evah Agência</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f5f5f0;color:#173b34;font:15px system-ui}header{background:#173b34;color:white;padding:18px 5%;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header b{font-size:28px}main{max-width:900px;margin:auto;padding:22px}section{background:white;border:1px solid #dce2dc;border-radius:15px;padding:20px;margin:14px 0}h1{font-size:30px;letter-spacing:-1px}h2{margin-top:0}small{color:#62776c}input,button{font:inherit;border:1px solid #b9c9bf;border-radius:8px;padding:10px}input{width:100%;margin:5px 0 12px}button{background:#173b34;color:white;cursor:pointer;margin:4px 4px 4px 0}button.alt{background:white;color:#173b34}button:disabled{opacity:.45;cursor:wait}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:10px 6px;border-bottom:1px solid #edf0ed;vertical-align:top}th{font-size:13px;color:#62776c;font-weight:600}.tag{display:inline-block;font-size:12px;padding:2px 8px;border-radius:10px;background:#eef3ef}.tag.off{background:#f6e7e7;color:#8a2b2b}.tag.pend{background:#fff3d6;color:#7a5a00}.senha{background:#eef6f1;border:1px dashed #173b34;border-radius:10px;padding:14px;margin-top:12px}.senha code{font-size:22px;letter-spacing:1px;user-select:all}.erro{color:#a12b2b}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.grid2{grid-template-columns:1fr}td:nth-child(4),th:nth-child(4){display:none}}</style>
+<script src="/auth.js"></script>
+<header><b>evah.</b><span>Agência · Equipe</span></header>
+<main>
+<h1>Equipe</h1>
+<p id="unidade"><small>Carregando…</small></p>
+<section>
+<h2>Cadastrar pessoa</h2>
+<small>O sistema gera uma senha provisória. Passe essa senha para a pessoa; no primeiro acesso ela cria a senha dela.</small>
+<form id="novo"><div class="grid2"><div><label>Nome<input id="nome" required maxlength="120" autocomplete="off"></label></div><div><label>E-mail<input id="email" type="email" required maxlength="254" autocomplete="off"></label></div></div><button id="cadastrar" type="submit">Cadastrar</button></form>
+<div id="resultado"></div>
+</section>
+<section>
+<h2>Pessoas com acesso</h2>
+<table><thead><tr><th>Nome</th><th>Situação</th><th>Ações</th><th>Último acesso</th></tr></thead><tbody id="lista"></tbody></table>
+</section>
+</main>
+<script>
+"use strict";
+const $=x=>document.getElementById(x);
+function el(t,v,p,c){const x=document.createElement(t);x.textContent=v;if(c)x.className=c;if(p)p.append(x);return x}
+function data(d){return d?new Date(d).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'nunca'}
+function mostrarSenha(titulo,email,senha){const r=$('resultado');r.replaceChildren();const b=el('div','',r,'senha');el('strong',titulo,b);el('p','E-mail: '+email,b);const p=el('p','Senha provisória: ',b);el('code',senha,p);const c=el('button','Copiar senha',b,'alt');c.type='button';c.onclick=()=>navigator.clipboard?.writeText(senha).then(()=>c.textContent='Copiada');el('small','Esta senha aparece só agora. Ela vale até a pessoa criar a própria senha no primeiro acesso.',b)}
+async function carregar(){
+  const {unidade,usuarios}=await evahAuth.chamarConta({acao:'equipe_listar'});
+  $('unidade').replaceChildren();el('small','Unidade: '+unidade+'. Você só vê e gerencia pessoas desta unidade.',$('unidade'));
+  const t=$('lista');t.replaceChildren();const eu=evahAuth.conta();
+  for(const u of usuarios){const tr=el('tr','',t);const n=el('td','',tr);el('div',u.nome,n);el('small',u.email,n);
+    const s=el('td','',tr);if(!u.ativo)el('span','Desativado',s,'tag off');else if(u.trocar_senha)el('span','Aguardando primeiro acesso',s,'tag pend');else el('span','Ativo',s,'tag');
+    const a=el('td','',tr);
+    if(u.email!==eu.email){
+      const ns=el('button','Nova senha provisória',a,'alt');ns.onclick=()=>acao(ns,async()=>{const j=await evahAuth.chamarConta({acao:'equipe_nova_senha',user_id:u.user_id});mostrarSenha('Nova senha provisória gerada',j.email,j.senha_provisoria)});
+      const at=el('button',u.ativo?'Desativar':'Reativar',a,'alt');at.onclick=()=>acao(at,()=>evahAuth.chamarConta({acao:'equipe_ativo',user_id:u.user_id,ativo:!u.ativo}));
+    }else el('small','Você',a);
+    el('td',data(u.ultimo_acesso),tr)}
+}
+async function acao(b,f){b.disabled=true;$('resultado').querySelector('.erro')?.remove();try{await f();await carregar()}catch(e){el('p',e.message,$('resultado'),'erro')}finally{b.disabled=false}}
+$('novo').onsubmit=e=>{e.preventDefault();const b=$('cadastrar');acao(b,async()=>{const j=await evahAuth.chamarConta({acao:'equipe_cadastrar',nome:$('nome').value,email:$('email').value});$('novo').reset();mostrarSenha('Conta criada',j.email,j.senha_provisoria)})};
+document.addEventListener('evah-conta',e=>{if(e.detail.papel!=='admin'){location.href='/';return}carregar().catch(err=>{$('unidade').replaceChildren();el('p',err.message,$('unidade'),'erro')})});
+</script></html>

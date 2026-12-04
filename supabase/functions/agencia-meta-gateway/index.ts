@@ -11,10 +11,9 @@ Deno.serve(async(req)=>{
  const sb=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
  const {data:user,error:ue}=await sb.auth.getUser(auth.slice(7));
  if(ue||!user.user)return reply(401,{error:"unauthenticated"});
- const {data:p,error:pe}=await sb.from("profiles").select("organization_id,role,active").eq("id",user.user.id).maybeSingle();
- if(pe||!p?.active||p.role!=="admin")return reply(403,{error:"forbidden"});
- const {data:o,error:oe}=await sb.from("organizations").select("slug,active").eq("id",p.organization_id).maybeSingle();
- if(oe||!o?.active||o.slug!==UNIT)return reply(403,{error:"forbidden"});
+ // Versão 2 (Fase 2): quem autoriza é o cadastro do Agência (agencia.usuarios).
+ const {data:ag,error:ae}=await sb.schema("agencia").from("usuarios").select("unidade,papel,ativo,trocar_senha").eq("user_id",user.user.id).maybeSingle();
+ if(ae||!ag?.ativo||ag.trocar_senha||ag.papel!=="admin"||ag.unidade!==UNIT)return reply(403,{error:"forbidden"});
  const {data:c,error:ce}=await sb.from("clinicas").select("locationID,ad_account_ids").eq("shcema",UNIT).single();
  if(ce||!c?.ad_account_ids?.includes(ACCOUNT))return reply(403,{error:"account_not_authorized"});
  const {data:token,error:te}=await sb.schema("dash").rpc("get_meta_token",{p_location:c.locationID});
