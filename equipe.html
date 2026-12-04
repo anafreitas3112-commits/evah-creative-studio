@@ -6,6 +6,11 @@
 <h1>Equipe</h1>
 <p id="unidade"><small>Carregando…</small></p>
 <section>
+<h2>Minha conta</h2>
+<small>A sua senha vale para todos os sistemas Evah em que você tem acesso.</small><br>
+<button id="minhaSenha" type="button" class="alt">Alterar minha senha</button>
+</section>
+<section>
 <h2>Cadastrar pessoa</h2>
 <small>O sistema gera uma senha provisória. Passe essa senha para a pessoa; no primeiro acesso ela cria a senha dela. Se a pessoa já tiver conta em outro sistema Evah, ela entra com a senha que já usa.</small>
 <form id="novo"><div class="grid2"><div><label>Nome<input id="nome" required maxlength="120" autocomplete="off"></label></div><div><label>E-mail<input id="email" type="email" required maxlength="254" autocomplete="off"></label></div></div><label>Papel<select id="papel"><option value="admin">Administrador: usa o Agência e gerencia a equipe</option><option value="equipe">Equipe: usa o Agência, sem gerenciar pessoas</option></select></label><button id="cadastrar" type="submit">Cadastrar</button></form>
@@ -37,6 +42,7 @@ async function carregar(){
     el('td',data(u.ultimo_acesso),tr)}
 }
 async function acao(b,f){b.disabled=true;$('resultado').querySelector('.erro')?.remove();try{await f();await carregar()}catch(e){el('p',e.message,$('resultado'),'erro')}finally{b.disabled=false}}
+$('minhaSenha').onclick=()=>evahAuth.alterarSenha();
 $('novo').onsubmit=e=>{e.preventDefault();const b=$('cadastrar');acao(b,async()=>{const j=await evahAuth.chamarConta({acao:'equipe_cadastrar',nome:$('nome').value,email:$('email').value,papel:$('papel').value});$('novo').reset();if(j.senha_provisoria)mostrarSenha('Conta criada',j.email,j.senha_provisoria);else{const r=$('resultado');r.replaceChildren();const b=el('div','',r,'senha');el('strong','Acesso adicionado',b);el('p',j.email+' já tinha conta em outro sistema Evah e vai entrar com a senha que já usa.',b)}})};
 document.addEventListener('evah-conta',e=>{if(e.detail.papel!=='admin'&&e.detail.papel!=='rede'){location.href='/';return}carregar().catch(err=>{$('unidade').replaceChildren();el('p',err.message,$('unidade'),'erro')})});
 </script></html>

@@ -55,7 +55,8 @@ with sync_playwright() as p:
     assert estado['meta_auth']=='Bearer TOK1'; print('8 etapa Meta sem senha, usando o token ok')
     pg.goto('http://localhost:8765/equipe.html'); pg.wait_for_selector('text=Aguardando primeiro acesso'); print('9 Equipe lista a unidade ok')
     pg.fill('#nome','Carla'); pg.fill('#email','carla@x.com'); pg.click('#cadastrar'); pg.wait_for_selector('code:has-text("Abc23xyzQ9")'); print('10 cadastro mostra senha provisória ok')
-    pg.click('#evahConta button:has-text("Alterar senha")'); ins=pg.locator('#evahAuth input[type=password]')
+    assert pg.locator('#evahConta button:has-text("Alterar senha")').count()==0
+    pg.click('#minhaSenha'); ins=pg.locator('#evahAuth input[type=password]')
     ins.nth(0).fill('errada1'); ins.nth(1).fill('Outra4567'); ins.nth(2).fill('Outra4567'); pg.click('#evahAuth button[type=submit]')
     pg.wait_for_selector('#evahAuth .erro:has-text("incorreta")'); print('12 alterar senha: senha atual errada recusada ok')
     ins.nth(0).fill('NovaSenha123'); ins.nth(1).fill('Outra4567'); ins.nth(2).fill('Outra4567'); pg.click('#evahAuth button[type=submit]')

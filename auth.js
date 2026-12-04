@@ -173,7 +173,6 @@
       } else if (conta.unidades && conta.unidades[0]) el("small", conta.unidades[0].nome, box);
       if ((conta.papel === "admin" || conta.papel === "rede") && !/equipe\.html$/.test(location.pathname)) { var a = el("a", "Equipe", box); a.href = "/equipe.html"; }
       if (/equipe\.html$/.test(location.pathname)) { var v = el("a", "Campanhas", box); v.href = "/"; }
-      var t = el("button", "Alterar senha", box); t.type = "button"; t.onclick = mostrarAlterarSenha;
       var s = el("button", "Sair", box); s.type = "button"; s.onclick = sair;
       header.appendChild(box);
     }
