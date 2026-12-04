@@ -5,13 +5,14 @@ const api = (n) => require(path.join(__dirname, "..", "api", n));
 process.env.OPENAI_API_KEY = "sk-teste";
 
 let conta = { status: 200, corpo: { nome: "T", papel: "admin", trocar_senha: false, unidade: "indaiatuba" } };
-let chamadasOpenAI = 0, supabaseFora = false, usos = [];
+let chamadasOpenAI = 0, supabaseFora = false, usos = [], pedidosMeta = [], metaStatus = 200;
 global.fetch = async (url, op) => {
   if (url.includes("/functions/v1/agencia-conta")) {
     if (supabaseFora) throw new Error("rede");
     if (op.headers.Authorization !== "Bearer BOM") return resposta(401, { erro: "Entre novamente." });
     return resposta(conta.status, conta.corpo);
   }
+  if (url.includes("/functions/v1/agencia-meta-gateway")) { pedidosMeta.push(JSON.parse(op.body)); return resposta(metaStatus, metaStatus === 200 ? { account: { id: "act_1", name: "C", account_status: 1, currency: "BRL" }, permissions: [] } : { error: "x" }); }
   if (url.includes("/functions/v1/agencia-estudio")) { usos.push(JSON.parse(op.body)); return resposta(200, { ok: true }); }
   if (url.startsWith("https://api.openai.com/")) {
     chamadasOpenAI++;
@@ -143,6 +144,26 @@ caso("criativo: as duas tentativas ficam somadas num único registro de uso", as
   usos = []; filaIA = [criativo({ copy: "" }), criativo()];
   const r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo, headers: { "x-evah-unidade": "indaiatuba" } });
   return r.code === 200 && usos.length === 1 && usos[0].acao_ia === "creative" && usos[0].tokens_entrada === 200 && usos[0].sucesso === true;
+});
+
+const meta = () => api("meta-connection.js");
+caso("Meta: repassa a unidade em uso para o gateway", async () => {
+  pedidosMeta = []; metaStatus = 200;
+  const r = await chamar(meta(), { auth: "Bearer BOM", body: {}, headers: { "x-evah-unidade": "itu" } });
+  return r.code === 200 && pedidosMeta[0].unidade === "itu";
+});
+caso("Meta: unidade inválida no cabeçalho não é repassada", async () => {
+  pedidosMeta = []; metaStatus = 200;
+  await chamar(meta(), { auth: "Bearer BOM", body: {}, headers: { "x-evah-unidade": "x'; drop" } });
+  return pedidosMeta.length === 1 && !("unidade" in pedidosMeta[0]);
+});
+caso("Meta: unidade sem conta cadastrada mostra mensagem clara (404)", async () => {
+  metaStatus = 404; const r = await chamar(meta(), { auth: "Bearer BOM", body: {}, headers: { "x-evah-unidade": "itu" } }); metaStatus = 200;
+  return r.code === 404 && /ainda não tem conta de anúncios/.test(r.body.message);
+});
+caso("Meta: sem login nem chega no gateway", async () => {
+  pedidosMeta = []; const r = await chamar(meta(), { body: {} });
+  return r.code === 401 && pedidosMeta.length === 0;
 });
 
 (async () => {
