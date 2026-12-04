@@ -16,11 +16,11 @@ global.fetch = async (url, op) => {
   if (url.startsWith("https://api.openai.com/")) {
     chamadasOpenAI++;
     const texto = url.includes("responses") ? JSON.stringify(saidaOpenAI) : "";
-    return resposta(200, { model: "modelo-teste", usage: { input_tokens: 100, output_tokens: 20 }, status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: textoSaida, annotations: [{ type: "url_citation", url: "https://ex.com", title: "Ex" }] }] }] });
+    return resposta(200, { model: "modelo-teste", usage: { input_tokens: 100, output_tokens: 20 }, status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: filaIA.length ? JSON.stringify(filaIA.shift()) : textoSaida, annotations: [{ type: "url_citation", url: "https://ex.com", title: "Ex" }] }] }] });
   }
   throw new Error("URL inesperada: " + url);
 };
-let saidaOpenAI = {}, textoSaida = "Legenda revisada";
+let saidaOpenAI = {}, textoSaida = "Legenda revisada", filaIA = [];
 function resposta(status, corpo) { return { ok: status >= 200 && status < 300, status, json: async () => corpo, clone() { return this; } }; }
 function chamar(mod, { auth, body, method = "POST", headers = {} } = {}) {
   return new Promise(async (ok) => {
@@ -113,6 +113,36 @@ caso("uso da IA: a ação do agency vem do pedido (pesquisa de referência, imag
 caso("uso da IA: campanha inválida no cabeçalho vira vazio", async () => {
   usos = []; await chamar(refine(), { auth: "Bearer BOM", body: corpoRefine, headers: { "x-evah-campanha": "abc'; drop table" } });
   return usos.length === 1 && usos[0].campanha_id === null;
+});
+
+const LAYOUT_OK = { style: "overlay", headline: "Comece hoje", subheadline: "Avaliação", cta: "Agende", background: "#173b34", foreground: "#ffffff", accent: "#e0b04c" };
+const criativo = (o = {}) => ({ headline: "Comece hoje", subheadline: "Avaliação", cta: "Agende", copy: "Legenda", visual: "foto", format: "Feed", channel: "Instagram", layout: LAYOUT_OK, notes: "", ...o });
+const pedidoCriativo = { consent: true, action: "creative", channel: "Instagram", format: "Feed", brief: {}, plan: {} };
+caso("criativo: resposta certa de primeira usa uma chamada só", async () => {
+  filaIA = [criativo()]; const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo });
+  return r.code === 200 && chamadasOpenAI - n === 1 && r.body.result.channel === "Instagram";
+});
+caso("criativo: canal e formato escritos de outro jeito não derrubam mais (usa os pedidos)", async () => {
+  filaIA = [criativo({ channel: "Instagram Feed", format: "feed" })]; const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo });
+  return r.code === 200 && chamadasOpenAI - n === 1 && r.body.result.channel === "Instagram" && r.body.result.format === "Feed";
+});
+caso("criativo: layout inválido na 1ª e certo na 2ª passa na segunda tentativa", async () => {
+  filaIA = [criativo({ layout: { ...LAYOUT_OK, background: "verde" } }), criativo()]; const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo });
+  return r.code === 200 && chamadasOpenAI - n === 2;
+});
+caso("criativo: legenda vazia duas vezes dá erro com o motivo e para na 2ª tentativa", async () => {
+  filaIA = [criativo({ copy: " " }), criativo({ copy: "" })]; const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo });
+  return r.code === 502 && /Entrega inconsistente: legenda vazia/.test(r.body.error) && chamadasOpenAI - n === 2;
+});
+caso("criativo: layout inválido duas vezes informa o motivo", async () => {
+  filaIA = [criativo({ layout: { ...LAYOUT_OK, accent: "#zzz" } }), criativo({ layout: { ...LAYOUT_OK, headline: "x".repeat(150) } })];
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo });
+  return r.code === 502 && /layout inválido/.test(r.body.error);
+});
+caso("criativo: as duas tentativas ficam somadas num único registro de uso", async () => {
+  usos = []; filaIA = [criativo({ copy: "" }), criativo()];
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: pedidoCriativo, headers: { "x-evah-unidade": "indaiatuba" } });
+  return r.code === 200 && usos.length === 1 && usos[0].acao_ia === "creative" && usos[0].tokens_entrada === 200 && usos[0].sucesso === true;
 });
 
 (async () => {
