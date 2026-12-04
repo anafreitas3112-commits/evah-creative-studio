@@ -31,9 +31,15 @@
       sessao = salvo;
       if (sessao.expires_at - Date.now() > 60000) return sessao.access_token;
     }
-    renovando = renovando || authReq("token?grant_type=refresh_token", { refresh_token: sessao.refresh_token })
+    var usado = sessao.refresh_token;
+    renovando = renovando || authReq("token?grant_type=refresh_token", { refresh_token: usado })
       .then(function (s) { gravar(s); return s.access_token; })
-      .catch(function (e) { sair(); throw e; })
+      .catch(function (e) {
+        // Outra aba pode ter renovado ao mesmo tempo com o mesmo código: usa a sessão dela.
+        var outra = ler();
+        if (outra && outra.refresh_token !== usado && outra.expires_at > Date.now()) { sessao = outra; return outra.access_token; }
+        sair(); throw e;
+      })
       .finally(function () { renovando = null; });
     return renovando;
   }
@@ -68,6 +74,9 @@
     opcoes = Object.assign({}, opcoes || {});
     var h = new Headers(opcoes.headers || (typeof entrada !== "string" && entrada.headers) || {});
     h.set("Authorization", "Bearer " + (await token()));
+    // Fase 3: unidade e campanha em uso, para registrar o uso da IA no lugar certo.
+    if (conta && conta.unidade) h.set("X-Evah-Unidade", conta.unidade);
+    try { var camp = window.evahCampanhaAtual && window.evahCampanhaAtual(); if (camp) h.set("X-Evah-Campanha", camp); } catch (e) {}
     opcoes.headers = h;
     return fetchOriginal(entrada, opcoes);
   };
