@@ -25,6 +25,12 @@
   async function token() {
     if (!sessao) throw Error("Entre novamente.");
     if (sessao.expires_at - Date.now() > 60000) return sessao.access_token;
+    // Outra aba pode já ter renovado (o Supabase troca o refresh token a cada renovação).
+    var salvo = ler();
+    if (salvo && salvo.refresh_token !== sessao.refresh_token) {
+      sessao = salvo;
+      if (sessao.expires_at - Date.now() > 60000) return sessao.access_token;
+    }
     renovando = renovando || authReq("token?grant_type=refresh_token", { refresh_token: sessao.refresh_token })
       .then(function (s) { gravar(s); return s.access_token; })
       .catch(function (e) { sair(); throw e; })
@@ -186,6 +192,14 @@
   }
 
   window.evahAuth = { token: token, conta: function () { return conta; }, chamarConta: chamarConta, sair: sair, alterarSenha: mostrarAlterarSenha };
+
+  // Mantém as abas em sintonia: renovação feita em outra aba e saída em outra aba.
+  window.addEventListener("storage", function (e) {
+    if (e.key !== STORE) return;
+    var novo = ler();
+    if (novo) { sessao = novo; return; }
+    if (sessao) { sessao = null; conta = null; var box = document.getElementById("evahConta"); if (box) box.remove(); mostrarLogin("Você saiu em outra aba."); }
+  });
 
   sessao = ler();
   // A tela de login cobre o app desde o primeiro instante.
