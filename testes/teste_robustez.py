@@ -1,7 +1,9 @@
 # Testes de robustez do login do Agência: falhas do Supabase, rede, token vencido,
 # armazenamento corrompido, permissões e o app de campanhas funcionando depois do login.
 # Uso: python3 testes/teste_robustez.py <pasta do repositório>
-import json, subprocess, sys, time
+import json, os, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(__file__))
+from simulador_estudio import Estudio
 from playwright.sync_api import sync_playwright
 
 ROOT = sys.argv[1]
@@ -31,11 +33,16 @@ class Mock:
         self.meta_status = 200
         self.conta_status_override = None
         self.abortar_token = False
+        self.estudio = Estudio()
         self.expira_curto = False
     def sb(self, route):
         r = route.request; u = r.url
         if r.method == 'OPTIONS':
             return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
+        if '/storage/v1/object/sign/' in u:
+            return self.estudio.arquivo(route)
+        if '/functions/v1/agencia-estudio' in u:
+            return self.estudio.handle(route)
         if '/auth/v1/token' in u:
             if self.abortar_token:
                 return route.abort()
@@ -158,6 +165,7 @@ def _(b):
 def _(b):
     m = Mock(); m.expira_curto = True; ctx, pg, erros = nova_pagina(b, m)
     pg.goto(BASE + '/'); login(pg); pg.wait_for_selector('#evahConta')
+    pg.wait_for_timeout(2000)  # espera o app terminar de carregar as campanhas
     n0 = m.refresh_n
     pg.evaluate("Promise.all([1,2,3,4].map(()=>fetch('/api/agency',{method:'POST',body:'{}'})))")
     pg.wait_for_timeout(800)

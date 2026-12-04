@@ -1,4 +1,7 @@
-import json, subprocess, time, sys
+import json, os, subprocess, time, sys
+sys.path.insert(0, os.path.dirname(__file__))
+from simulador_estudio import Estudio
+ESTUDIO = Estudio()
 from playwright.sync_api import sync_playwright
 ROOT=sys.argv[1]
 srv=subprocess.Popen(['python3','-m','http.server','8765','-d',ROOT],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); time.sleep(1)
@@ -8,6 +11,9 @@ def rota(route):
     r=route.request; u=r.url
     if r.method=='OPTIONS': return route.fulfill(status=200,headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'})
     h={'Access-Control-Allow-Origin':'*','Content-Type':'application/json'}
+    if '/storage/v1/object/sign/' in u: return ESTUDIO.arquivo(route)
+    if '/functions/v1/agencia-estudio' in u:
+        b=json.loads(r.post_data or '{}'); ESTUDIO.unidades.add(b.get('unidade')); return ESTUDIO.handle(route)
     if '/auth/v1/token' in u:
         b=json.loads(r.post_data or '{}')
         if b.get('password')=='errada': return route.fulfill(status=400,headers=h,body='{}')
