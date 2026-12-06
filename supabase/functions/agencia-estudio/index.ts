@@ -11,6 +11,7 @@
 //   subir_foto {campanha_id, base64, mime} -> grava a imagem e devolve o caminho
 //   salvar {campanha, importacao?} -> grava tudo (versão de controle; até 4 versões por criativo)
 //   registrar_uso {...} -> uma linha em uso_ia (chamado pelas APIs de IA)
+//   biblioteca      -> todos os conteúdos (criativos) das campanhas não arquivadas da unidade, com link da foto (Biblioteca)
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
 
@@ -90,6 +91,25 @@ Deno.serve(async (req) => {
         id: r.id, plan: r.nome ? { name: r.nome } : null, brief: { brand: r.empresa, request: r.pedido },
         items: (r.aprovados as boolean[]).map((a) => ({ approved: a })), approved: r.estrategia_aprovada,
         archived: r.arquivada, updated: Number(r.atualizado), versao: r.versao, _status: STATUS_TELA[r.status] ?? "Rascunho", _leve: true,
+      })) });
+    }
+
+    // Biblioteca de conteúdos (06/12/2026): tudo o que já foi produzido, para baixar a arte e copiar a legenda.
+    if (acao === "biblioteca") {
+      const rows = await sql`
+        select cr.id, cr.campanha_id, coalesce(c.nome, left(c.pedido, 80), 'Campanha sem nome') as campanha, cr.canal, cr.formato,
+               cr.titulo, cr.subtitulo, cr.cta, cr.copy, cr.layout, cr.foto, cr.aprovado, cr.conceito_numero,
+               coalesce(nullif(cr.extras->>'brand', ''), c.empresa, '') as marca,
+               (extract(epoch from cr.atualizado_em) * 1000)::bigint as atualizado
+        from agencia_estudio.criativos cr join agencia_estudio.campanhas c on c.id = cr.campanha_id
+        where cr.unidade = ${unidade} and not c.arquivada and (coalesce(cr.copy, '') <> '' or cr.foto is not null)
+        order by cr.atualizado_em desc limit 400`;
+      const mapa = await links(rows.map((r) => r.foto));
+      return reply(200, { itens: rows.map((r) => ({
+        id: r.id, campanha_id: r.campanha_id, campanha: r.campanha, channel: r.canal, format: r.formato,
+        headline: r.titulo, subheadline: r.subtitulo, cta: r.cta, copy: r.copy, layout: r.layout,
+        photo: r.foto ? mapa[r.foto] ?? null : null, brand: r.marca, approved: r.aprovado, conceptNumber: r.conceito_numero ?? undefined,
+        updated: Number(r.atualizado),
       })) });
     }
 
