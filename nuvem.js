@@ -220,6 +220,8 @@
     store: { getAll: listar, get: abrir, put: put },
     fotoLocal: fotoLocal,
     todasCompletas: todasCompletas,
+    // Biblioteca de conteúdos: criativos de todas as campanhas ativas da unidade.
+    biblioteca: function () { return chamar("biblioteca").then(function (j) { return j.itens || []; }); },
     enviarAntigas: enviarAntigas,
   };
 })();
