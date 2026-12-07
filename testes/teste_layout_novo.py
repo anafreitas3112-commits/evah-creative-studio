@@ -20,6 +20,7 @@ except Exception:
     FOTOS = [PNG, PNG, PNG]
 
 MS = MetaSim()
+CHAMADAS_IA = []
 CS = ChatSim()
 def montar(b, est, largura=1280, altura=900):
     ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
@@ -51,6 +52,9 @@ def montar(b, est, largura=1280, altura=900):
             return route.fulfill(status=200, headers={'Content-Type': 'application/json'}, body=json.dumps({'result': plano, 'id': 'x'}))
         res = {'lead': 'Oi! Tudo bem? Chegou novidade aqui na clínica: preenchimento labial natural, pensado para quem tem 40+. Quer agendar uma avaliação sem compromisso?',
                'casa': 'Oi, querida! Você que já é da casa vai amar: preenchimento labial com resultado natural. Separei um horário de avaliação para você esta semana, quer?'} if b.get('action') == 'mensagens' else {}
+        CHAMADAS_IA.append(b.get('action'))
+        if b.get('action') == 'image':
+            res = {'photo': PNG}
         if b.get('action') == 'design':
             res = dict(b.get('layout') or {}, headline='Gordura localizada tem solução', style='overlay')
         if b.get('action') == 'anuncios_meta':
@@ -116,6 +120,12 @@ with sync_playwright() as p:
         pg.wait_for_timeout(500); foto(pg, '3-peca-aberta')
         pg.click('dialog.peca-dlg .ajuste button:has-text("Título maior")')
         assert 'título maior' in pg.input_value('dialog.peca-dlg .ajuste textarea')
+        # Ajuste com pedido de arte e de foto juntos: a Evah faz os dois (antes ia tudo para um só)
+        pg.click('dialog.peca-dlg .ajuste button:has-text("Outra foto")')
+        CHAMADAS_IA.clear(); pg.click('dialog.peca-dlg .ajuste button:has-text("Pedir ajuste")')
+        pg.wait_for_function("document.querySelector('#status').textContent.includes('Ajuste salvo')")
+        assert CHAMADAS_IA == ['design', 'image'], CHAMADAS_IA
+        assert 'Arte:' in pg.inner_text('#status') and 'Foto nova' in pg.inner_text('#status'), pg.inner_text('#status')
         antes = pg.evaluate("current.items.filter(v=>v.approved).length")
         aberta1 = pg.inner_text('dialog.peca-dlg .peca-topo b')
         pg.click('dialog.peca-dlg button:has-text("Aprovar e ir para a próxima")'); pg.wait_for_timeout(700)
