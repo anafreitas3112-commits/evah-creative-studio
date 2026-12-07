@@ -15,6 +15,9 @@
 // 07/12/2026 (análise da 1ª campanha): posicionamentos só Facebook, Instagram e status do WhatsApp; cada anúncio com a arte 4:5 no feed
 //   e a 9:16 em stories/reels/status (personalização por posicionamento); mensagem pronta no WhatsApp. Se a Meta recusar uma dessas
 //   opções, cai para a mais simples e registra o aviso em meta.avisos (a campanha nunca fica pela metade).
+// REGRA (07/12/2026, Ana): todo anúncio leva uma mensagem pronta no WhatsApp que fala DAQUELE anúncio, para a Evah Atendimento
+//   identificar de onde a pessoa veio. Sem mensagem, usa 'Oi! Vi o anúncio "<título>" e quero saber mais.'. Se a Meta recusar a
+//   mensagem pronta, o anúncio NÃO é criado sem ela: a campanha é desfeita e o erro aparece na tela.
 //   proposta_aprovar {id} / proposta_ativar {id} / proposta_pausar {id} / proposta_recusar {id, obs?}
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -185,7 +188,8 @@ Deno.serve(async (req) => {
           return caminho;
         };
         const vert = typeof a.png_base64_vertical === "string" && a.png_base64_vertical && a.png_base64_vertical.length < 11_000_000 ? await subir(a.png_base64_vertical) : null;
-        anuncios.push({ titulo, texto, imagem_path: await subir(a.png_base64), imagem_path_vertical: vert, image_hash: null, image_hash_vertical: null,
+        const mensagem = String(a?.mensagem_inicial ?? "").trim().slice(0, 160) || `Oi! Vi o anúncio "${titulo}" e quero saber mais.`;
+        anuncios.push({ titulo, texto, mensagem_inicial: mensagem, imagem_path: await subir(a.png_base64), imagem_path_vertical: vert, image_hash: null, image_hash_vertical: null,
           criativo_id: typeof a.criativo_id === "string" && UUID.test(a.criativo_id) ? a.criativo_id : null });
       }
       const pub = publico(b);
@@ -249,14 +253,17 @@ Deno.serve(async (req) => {
           if (!img?.hash) throw new Falha(502, "A Meta não devolveu a imagem");
           return String(img.hash);
         };
-        const boasVindas = pub.mensagem_inicial ? { type: "VISUAL_EDITOR", version: 2, landing_screen_type: "welcome_message", media_type: "text",
-          text_format: { customer_action_type: "autofill_message", message: { text: pub.saudacao || "Olá! Que bom que você chamou. Como posso ajudar?", autofill_message: { content: pub.mensagem_inicial } } } } : null;
+        const boasVindasDe = (msg: string) => ({ type: "VISUAL_EDITOR", version: 2, landing_screen_type: "welcome_message", media_type: "text",
+          text_format: { customer_action_type: "autofill_message", message: { text: pub.saudacao || "Olá! Que bom que você chamou. Como posso ajudar?", autofill_message: { content: msg } } } });
         for (let i = 0; i < anuncios.length; i++) {
           const a = anuncios[i];
           const hash = a.image_hash || await subirHash(a.imagem_path);
           const hashV = a.imagem_path_vertical ? (a.image_hash_vertical || await subirHash(a.imagem_path_vertical)) : null;
           anuncios[i] = { ...a, image_hash: hash, image_hash_vertical: hashV };
           const nomeCri = `[EVAH] ${p.nome} · ${i + 1}`;
+          const mensagemAd = String(a.mensagem_inicial || pub.mensagem_inicial || `Oi! Vi o anúncio "${a.titulo}" e quero saber mais.`).slice(0, 160);
+          anuncios[i].mensagem_inicial = mensagemAd;
+          const boasVindas = boasVindasDe(mensagemAd);
           const simples = (bv: boolean) => ({ name: nomeCri, object_story_spec: JSON.stringify({ page_id: pubCfg.pagina, instagram_user_id: pubCfg.instagram,
             link_data: { message: a.texto, name: a.titulo, image_hash: hash, link: "https://api.whatsapp.com/send", ...(bv && boasVindas ? { page_welcome_message: JSON.stringify(boasVindas) } : {}),
               call_to_action: { type: "WHATSAPP_MESSAGE", value: bv ? { app_destination: "WHATSAPP" } : { link: "https://api.whatsapp.com/send" } } } }) });
@@ -271,19 +278,19 @@ Deno.serve(async (req) => {
                   image_label: { name: "vertical" }, priority: 1 },
                 { customization_spec: { publisher_platforms: ["facebook", "instagram"], facebook_positions: ["feed"], instagram_positions: ["stream", "explore"] },
                   image_label: { name: "feed" }, priority: 2 }] }) });
+          // Regra: nunca sem a mensagem pronta do anúncio. Se a combinação feed+stories não passar, tenta uma arte só (sempre com a mensagem).
           const tentativas: [string, any][] = [];
-          if (hashV) { if (boasVindas) tentativas.push(["feed 4:5 + stories 9:16, com mensagem pronta", porPosicao(true)]); tentativas.push(["feed 4:5 + stories 9:16", porPosicao(false)]); }
-          if (boasVindas) tentativas.push(["uma arte só, com mensagem pronta", simples(true)]);
-          tentativas.push(["uma arte só", simples(false)]);
+          if (hashV) tentativas.push(["feed 4:5 + stories 9:16, com mensagem pronta", porPosicao(true)]);
+          tentativas.push(["uma arte só, com mensagem pronta", simples(true)]);
           let cri: any = null, usado = "";
           for (const [rot, corpo] of tentativas) {
             try { cri = await graph(`act_${p.conta}/adcreatives`, corpo, "POST"); usado = rot; break; }
             catch (e) { console.warn("criativo", rot, (e as Error).message); meta.recusas.push(`${rot}: ${(e as Error).message}`.slice(0, 300)); }
           }
-          if (!cri) throw new Falha(502, "A Meta recusou o criativo do anúncio " + (i + 1));
+          if (!cri) throw new Falha(502, "A Meta recusou o anúncio " + (i + 1) + " com a mensagem pronta do WhatsApp. Nada foi criado. " + (meta.recusas.slice(-1)[0] || ""));
           if (usado !== tentativas[0][0]) meta.avisos.push(`Anúncio ${i + 1}: a Meta aceitou só "${usado}"`);
           const ad = await graph(`act_${p.conta}/ads`, { name: `[EVAH] ${p.nome} · ${i + 1}`, adset_id: conj.id, status: "ACTIVE", creative: JSON.stringify({ creative_id: cri.id }) }, "POST");
-          meta.ads.push({ ad_id: ad.id, creative_id: cri.id, formato: usado });
+          meta.ads.push({ ad_id: ad.id, creative_id: cri.id, formato: usado, mensagem_inicial: mensagemAd });
         }
       } catch (e) {
         const msg = (e as Error).message;
