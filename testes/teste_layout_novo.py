@@ -55,6 +55,8 @@ def montar(b, est, largura=1280, altura=900):
         CHAMADAS_IA.append(b.get('action'))
         if b.get('action') == 'image':
             res = {'photo': PNG}
+        if b.get('action') == 'audit':
+            res = {'score': 95, 'critical': ['FOTO COM TEXTO: logotipo desenhado embaixo'] if CHAMADAS_IA.count('audit') == 1 else [], 'improvements': [], 'summary': 'ok'}
         if b.get('action') == 'design':
             res = dict(b.get('layout') or {}, headline='Gordura localizada tem solução', style='overlay')
         if b.get('action') == 'anuncios_meta':
@@ -126,6 +128,10 @@ with sync_playwright() as p:
         pg.wait_for_function("document.querySelector('#status').textContent.includes('Ajuste salvo')")
         assert CHAMADAS_IA == ['design', 'image'], CHAMADAS_IA
         assert 'Arte:' in pg.inner_text('#status') and 'Foto nova' in pg.inner_text('#status'), pg.inner_text('#status')
+        # Regra fixa 1: foto com texto/logotipo dentro é refeita sozinha uma vez
+        CHAMADAS_IA.clear()
+        r = pg.evaluate("(async()=>{const v=current.items.find(x=>x.photo);await review(v,true);return {f:!!v.fotoComTexto,e:v.error||''}})()")
+        assert [x for x in CHAMADAS_IA if x != 'lessons'][:3] == ['audit', 'image', 'audit'] and not r['f'], (CHAMADAS_IA, r)
         antes = pg.evaluate("current.items.filter(v=>v.approved).length")
         aberta1 = pg.inner_text('dialog.peca-dlg .peca-topo b')
         pg.click('dialog.peca-dlg button:has-text("Aprovar e ir para a próxima")'); pg.wait_for_timeout(700)
