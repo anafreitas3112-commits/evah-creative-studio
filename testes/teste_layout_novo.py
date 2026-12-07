@@ -241,10 +241,26 @@ with sync_playwright() as p:
         assert 'creative' in CHAMADAS_IA and 'image' not in CHAMADAS_IA and 'audit' in CHAMADAS_IA, CHAMADAS_IA
         assert pg.evaluate(f"current.items.at(-1).id === '{idv}' && current.items.at(-1).fotoPropria && current.items.at(-1).history.length > 0")
         n0 = pg.evaluate("current.items.length")
-        pg.click('dialog.peca-dlg button:has-text("Excluir peça")'); pg.wait_for_function(f"current.items.length === {n0 - 1}")
-        assert pg.evaluate(f"!current.items.some(v => v.id === '{idv}')")
-        pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
-        resultados.append(('Peça: refazer do zero (mantém a foto da clínica) e excluir', erros[:]))
+        pg.click('dialog.peca-dlg button:has-text("Descartar")'); pg.wait_for_selector('dialog.dlg:not(.peca-dlg)[open]')
+        pg.click('dialog.dlg:not(.peca-dlg)[open] .bib-acoes button:has-text("Descartar")'); pg.wait_for_timeout(300)
+        assert pg.evaluate("current.items.length") == n0, 'descartou sem motivo'
+        pg.click('dialog.dlg:not(.peca-dlg)[open] button.aba:has-text("Marca em cima do rosto")')
+        pg.fill('dialog.dlg:not(.peca-dlg)[open] textarea', 'ficou sem graça')
+        pg.click('dialog.dlg:not(.peca-dlg)[open] .bib-acoes button:has-text("Descartar")'); pg.wait_for_function(f"current.items.length === {n0 - 1}")
+        _d = pg.evaluate("current.descartes"); assert pg.evaluate(f"!current.items.some(v => v.id === '{idv}')") and _d[-1]['motivo'] == 'Marca em cima do rosto; ficou sem graça', _d
+        pg.wait_for_function("/Descartada/.test(document.querySelector('#status').textContent)"); assert 'lessons' in CHAMADAS_IA, CHAMADAS_IA
+        pg.wait_for_timeout(300)
+        if pg.locator('dialog.peca-dlg[open]').count(): pg.keyboard.press('Escape')
+        pg.wait_for_timeout(300)
+        # Aprovar várias de uma vez
+        pend = pg.evaluate("current.items.filter(v=>!v.approved).length")
+        if pend >= 2:
+            pg.click('#results .abas button:has-text("Para aprovar")'); pg.wait_for_timeout(300)
+            pg.check('#batch label:has-text("Selecionar todas") input'); pg.wait_for_timeout(300)
+            pg.click('#batch button:has-text("Aprovar selecionadas")')
+            pg.wait_for_function("/aprovada/.test(document.querySelector('#status').textContent)")
+            assert pg.evaluate("current.items.filter(v=>!v.approved).length") < pend, pg.inner_text('#status')
+        resultados.append(('Peça: refazer do zero, descartar com motivo (vira lição) e aprovar várias de uma vez', erros[:]))
         pg.click('#stageNav button:has-text("4. Publicar")'); pg.wait_for_selector('#mediaStage:not([hidden])')
         # Publicar no status dos celulares (sem Meta), escolhendo os números
         pg.click('#mediaStage button:has-text("Status dos celulares")'); pg.wait_for_selector('#mediaStage label:has-text("1272")')
