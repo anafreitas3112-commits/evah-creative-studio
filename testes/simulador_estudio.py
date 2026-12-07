@@ -109,4 +109,44 @@ class Estudio:
         if acao == 'registrar_uso':
             self.usos.append(b)
             return ok({'ok': True})
+        if acao == 'aprendizado':
+            return ok({'regras': getattr(self, 'regras', []), 'atualizado': None})
+        if acao == 'aprendizado_salvar':
+            self.regras = b.get('regras', []); return ok({'regras': self.regras})
+        if acao == 'biblioteca':
+            itens = []
+            for c in self.campanhas.values():
+                if c['unidade'] != un or c.get('archived'):
+                    continue
+                for it in c.get('items', []):
+                    if not (it.get('copy') or it.get('_foto')):
+                        continue
+                    lay = it.get('layout') or {}
+                    itens.append({'id': it['id'], 'campanha_id': c['id'], 'campanha': (c.get('plan') or {}).get('name') or c['brief'].get('request', '')[:80],
+                                  'channel': it.get('channel'), 'format': it.get('format'), 'headline': lay.get('headline'), 'subheadline': lay.get('subheadline'),
+                                  'cta': lay.get('cta'), 'copy': it.get('copy'), 'layout': lay, 'photo': self.link(it['_foto']) if it.get('_foto') else None,
+                                  'brand': c['brief'].get('brand'), 'approved': bool(it.get('approved')), 'updated': c['updated']})
+            return ok({'itens': itens})
+        # Biblioteca da equipe (07/12/2026)
+        eq = self.__dict__.setdefault('equipe', {})
+        if acao == 'equipe_itens':
+            return ok({'itens': [dict(x, imagem=self.link(x['imagem_path']) if x.get('imagem_path') else None) for x in eq.values() if x['ativo']]})
+        if acao == 'equipe_liberar':
+            if not b.get('texto_lead') and not b.get('texto_casa'):
+                return falha(400, 'Escreva a mensagem que vai junto')
+            cam = None
+            if b.get('png_base64'):
+                cam = f"{un}/equipe/{uuid.uuid4()}.png"; self.arquivos[cam] = ('image/png', base64.b64decode(b['png_base64']))
+            x = eq.get(b['criativo_id']) or {'id': str(uuid.uuid4()), 'criativo_id': b['criativo_id'], 'usado_por': 0}
+            x.update({'tipo': b.get('tipo'), 'titulo': b.get('titulo'), 'texto_lead': b.get('texto_lead'), 'texto_casa': b.get('texto_casa'), 'ativo': True,
+                      'imagem_path': cam or x.get('imagem_path')})
+            eq[b['criativo_id']] = x
+            return ok({'id': x['id']})
+        if acao == 'equipe_retirar':
+            for x in eq.values():
+                if x['id'] == b.get('id'): x['ativo'] = False
+            return ok({'ok': True})
+        if acao == 'equipe_status':
+            return ok({'ativo': True, 'total': 9, 'postaram': ['Ana', 'Lucy', 'Bia', 'Carla', 'Duda', 'Gabi'], 'faltam': ['Júlia', 'Priscila', 'Letícia'],
+                       'sugerido': next((x['titulo'] for x in eq.values() if x['ativo'] and x['tipo'] == 'status'), None)})
         return falha(400, 'Ação inválida')

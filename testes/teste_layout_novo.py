@@ -1,0 +1,153 @@
+# Layout novo (07/12/2026): Inicial com "Precisa de você agora", Criativos em grade com a peça aberta,
+# Biblioteca com "Liberar para a equipe" (arte PNG + mensagem para lead novo e clientes da casa) e status da equipe.
+# Uso: python3 testes/teste_layout_novo.py <pasta do repositório> [pasta para as capturas]
+import json, os, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(__file__))
+from playwright.sync_api import sync_playwright
+from simulador_estudio import Estudio, SB, H
+
+ROOT = sys.argv[1]
+FOTOS_DIR = sys.argv[2] if len(sys.argv) > 2 else None
+PORT = 8769
+BASE = f'http://localhost:{PORT}'
+srv = subprocess.Popen(['python3', '-m', 'http.server', str(PORT), '-d', ROOT], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+PNG = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUElEQVR42u3PMQ0AAAgDILVxW+uzAQ5JQgQKrmM1'
+       'IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiJyXBf+AS7TrqIqAAAAAElFTkSuQmCC')
+try:
+    exec(open('/tmp/fotos.py').read())
+except Exception:
+    FOTOS = [PNG, PNG, PNG]
+
+def montar(b, est, largura=1280, altura=900):
+    ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
+    pg = ctx.new_page(); erros = []
+    pg.on('pageerror', lambda e: erros.append(str(e)))
+    pg.on('dialog', lambda d: d.accept())
+    def sb(route):
+        r = route.request; u = r.url
+        if r.method == 'OPTIONS':
+            return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
+        if '/storage/v1/object/sign/' in u: return est.arquivo(route)
+        if '/functions/v1/agencia-estudio' in u: return est.handle(route)
+        if '/auth/v1/token' in u:
+            return route.fulfill(status=200, headers=H, body=json.dumps({'access_token': 'TOK', 'refresh_token': 'R', 'expires_in': 3600}))
+        if '/functions/v1/agencia-conta' in u:
+            return route.fulfill(status=200, headers=H, body=json.dumps({'nome': 'Ana', 'email': 't@x.com', 'unidade': 'indaiatuba', 'papel': 'admin',
+                                                                         'unidades': [{'slug': 'indaiatuba', 'nome': 'Indaiatuba'}], 'trocar_senha': False}))
+        return route.fulfill(status=404, headers=H, body='{}')
+    pg.route(SB + '/**', sb)
+    def ia(route):
+        b = json.loads(route.request.post_data or '{}')
+        res = {'lead': 'Oi! Tudo bem? Chegou novidade aqui na clínica: preenchimento labial natural, pensado para quem tem 40+. Quer agendar uma avaliação sem compromisso?',
+               'casa': 'Oi, querida! Você que já é da casa vai amar: preenchimento labial com resultado natural. Separei um horário de avaliação para você esta semana, quer?'} if b.get('action') == 'mensagens' else {}
+        route.fulfill(status=200, headers={'Content-Type': 'application/json'}, body=json.dumps({'result': res, 'id': 'x'}))
+    pg.route('**/api/**', ia)
+    sessao = {'access_token': 'TOK', 'refresh_token': 'R', 'expires_at': int(time.time() * 1000) + 3600_000}
+    ctx.add_init_script(f"localStorage.setItem('evah-agencia-sessao', {json.dumps(json.dumps(sessao))})")
+    return ctx, pg, erros
+
+def pronto(pg):
+    pg.wait_for_selector('#evahConta')
+    pg.wait_for_function("typeof current!=='undefined' && current && current.id")
+    pg.wait_for_timeout(400)
+
+def foto(pg, nome):
+    if FOTOS_DIR:
+        pg.wait_for_timeout(500); pg.screenshot(path=os.path.join(FOTOS_DIR, nome + '.png'), full_page=False)
+
+def item(i, canal, fmt, titulo, aprovado):
+    return ("{id:crypto.randomUUID(),channel:%s,format:%s,copy:'Lábios com volume natural, sem exagero. Agende sua avaliação na Emagrecentro Indaiatuba.',"
+            "visual:'mulher 40+ sorrindo',layout:{style:'overlay',headline:%s,subheadline:'Resultado natural aos 40+',cta:'Agende sua avaliação',"
+            "background:'#173b34',foreground:'#ffffff',accent:'#f2c14e',headlineScale:1.3,ctaPill:true,textBox:'band',textBoxOpacity:.9},"
+            "photo:%s,history:[],approved:%s}") % (json.dumps(canal), json.dumps(fmt), json.dumps(titulo), json.dumps(FOTOS[i % 3]), 'true' if aprovado else 'false')
+
+def semear(pg):
+    pg.evaluate("""(async()=>{const P=n=>({name:n,objective:'Agendar avaliações',audience:'Mulheres 40+',concept:'Natural',offer:'Avaliação',period:'Dezembro',questions:[],channels:[{channel:'Instagram',approach:'Feed',formats:['Feed'],kpi:'Agendamentos'}],tasks:[]});
+      current.plan=P('Black Friday · Clientes da casa');current.approved=false;current.brief.request='Black Friday para clientes da casa';await save();
+      current=fresh();current.plan=P('Gordura localizada 40+');current.approved=true;current.brief.request='Gordura localizada';
+      current.items=[%s,%s];await save();
+      current=fresh();current.plan=P('Preenchimento Labial Natural 40+');current.approved=true;current.brief.request='Preenchimento labial';
+      current.items=[%s,%s,%s,%s];await save();})()""" % (
+        item(1, 'Instagram', 'Feed', 'Gordura localizada tem solução', True), item(2, 'WhatsApp', 'Status', 'Avaliação gratuita', True),
+        item(0, 'WhatsApp', 'Status', 'Lábios naturais aos 40+', True), item(1, 'WhatsApp', 'Imagem', 'Hidratação que se vê', False),
+        item(2, 'Instagram', 'Feed', 'Contorno sem exagero', False), item(0, 'Instagram', 'Stories', 'Seu sorriso, mais você', False)))
+    pg.wait_for_timeout(600)
+
+resultados = []
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    try:
+        est = Estudio()
+        ctx, pg, erros = montar(b, est)
+        pg.goto(BASE + '/'); pronto(pg); semear(pg); pg.reload(); pronto(pg)
+        pg.wait_for_selector('#pendencias:not([hidden])')
+        txt = pg.inner_text('#pendencias')
+        assert 'Precisa de você agora' in txt and 'esperando aprovação' in txt and 'estratégia para aprovar' in txt, txt
+        assert pg.locator('#campaignList article.camp').count() == 3, pg.locator('#campaignList article.camp').count()
+        foto(pg, '1-inicial')
+        # aba Estratégia para aprovar filtra
+        pg.click('#abas button:has-text("Estratégia para aprovar")'); pg.wait_for_timeout(300)
+        assert pg.locator('#campaignList article.camp').count() == 1
+        pg.click('#abas button:has-text("Ativas")'); pg.wait_for_timeout(300)
+        resultados.append(('Inicial: cartões, abas e "Precisa de você agora"', erros[:]))
+
+        # Resolver agora → abre a campanha com peças pendentes na etapa Criativos
+        pg.click('#pendencias button:has-text("Resolver agora")'); pg.wait_for_selector('#results:not([hidden])')
+        assert pg.evaluate("current.plan.name") == 'Preenchimento Labial Natural 40+'
+        assert pg.locator('#cards article.peca').count() == 3   # aba "Para aprovar"
+        foto(pg, '2-criativos')
+        pg.click('#cards article.peca >> nth=0 >> text=Abrir peça'); pg.wait_for_selector('dialog.peca-dlg[open]')
+        pg.wait_for_timeout(500); foto(pg, '3-peca-aberta')
+        pg.click('dialog.peca-dlg .ajuste button:has-text("Título maior")')
+        assert 'título maior' in pg.input_value('dialog.peca-dlg .ajuste textarea')
+        antes = pg.evaluate("current.items.filter(v=>v.approved).length")
+        aberta1 = pg.inner_text('dialog.peca-dlg .peca-topo b')
+        pg.click('dialog.peca-dlg button:has-text("Aprovar e ir para a próxima")'); pg.wait_for_timeout(700)
+        assert pg.evaluate("current.items.filter(v=>v.approved).length") == antes + 1
+        assert pg.locator('dialog.peca-dlg[open]').count() == 1 and pg.inner_text('dialog.peca-dlg .peca-topo b') != aberta1
+        pg.click('dialog.peca-dlg .peca-pe button:has-text("Fechar")'); pg.wait_for_timeout(300)
+        assert pg.locator('#cards article.peca').count() == 2
+        resultados.append(('Criativos: grade, peça aberta, atalho de ajuste, aprovar e ir para a próxima', erros[:]))
+
+        # Biblioteca: liberar para a equipe
+        pg.click('#backHome'); pg.wait_for_selector('#homeView:not([hidden])')
+        pg.click('#biblio'); pg.wait_for_selector('#biblioView:not([hidden])'); pg.wait_for_selector('#equipeStatus:not([hidden])')
+        assert 'Status de hoje: 6 de 9' in pg.inner_text('#equipeStatus')
+        pg.click('#biblioAbas button:has-text("WhatsApp")'); pg.wait_for_timeout(400)
+        assert all('WhatsApp' in t for t in pg.locator('#biblioGrid article .bib-meta').all_inner_texts())
+        card = pg.locator('#biblioGrid article', has_text='Lábios naturais aos 40+')
+        card.locator('button:has-text("Liberar para a equipe")').click()
+        pg.wait_for_selector('dialog.dlg[open] textarea')
+        pg.wait_for_function("[...document.querySelectorAll('dialog.dlg[open] textarea')].every(t=>t.value.length>20)")
+        foto(pg, '4-liberar')
+        pg.click('dialog.dlg[open] button:has-text("Liberar para a equipe")'); pg.wait_for_selector('dialog.dlg[open]', state='detached')
+        eq = est.equipe
+        assert len(eq) == 1, eq
+        x = list(eq.values())[0]
+        assert x['tipo'] == 'status' and x['texto_lead'].startswith('Oi!') and x['texto_casa'] and x['imagem_path'], x
+        assert est.arquivos[x['imagem_path']][1][:4] == b'\x89PNG'
+        pg.wait_for_timeout(500)
+        assert 'Liberado para a equipe' in card.inner_text()
+        pg.click('#biblioAbas button:has-text("Todos")'); pg.wait_for_timeout(600)
+        foto(pg, '5-biblioteca')
+        resultados.append(('Biblioteca: liberar para a equipe com arte PNG e duas mensagens; status da equipe', erros[:]))
+
+        # Celular
+        ctx2, pm, erros2 = montar(b, est, 390, 844)
+        pm.goto(BASE + '/'); pronto(pm); foto(pm, '6-cel-inicial')
+        pm.click('#pendencias button:has-text("Resolver agora")'); pm.wait_for_selector('#results:not([hidden])'); pm.wait_for_timeout(500)
+        pm.evaluate("document.getElementById('results').scrollIntoView()"); foto(pm, '7-cel-criativos')
+        pm.click('#cards article.peca >> nth=0 >> text=Abrir peça'); pm.wait_for_selector('dialog.peca-dlg[open]'); foto(pm, '8-cel-peca')
+        resultados.append(('Celular: inicial, criativos e peça aberta em tela cheia', erros2[:]))
+    except Exception as e:
+        resultados.append(('FALHA: ' + repr(e)[:600], []))
+    b.close()
+srv.terminate()
+falhas = 0
+for nome, err in resultados:
+    ok = not nome.startswith('FALHA') and not err
+    falhas += not ok
+    print(('ok      ' if ok else 'FALHOU  ') + nome + ('' if not err else ' -> erros de página: ' + ' | '.join(err)[:400]))
+print(f'{len(resultados) - falhas}/{len(resultados)} ok')
+sys.exit(1 if falhas else 0)

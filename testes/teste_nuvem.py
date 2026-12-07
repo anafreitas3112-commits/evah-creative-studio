@@ -118,7 +118,7 @@ def _(b):
     est = Estudio(); ctx, pg, erros = montar(b, est); pg.goto(BASE + '/'); pronto(pg)
     pg.evaluate("current.items=[{id:crypto.randomUUID(),channel:'Instagram',format:'Feed quadrado',copy:'L',layout:{style:'minimal',headline:'Oi',subheadline:'',cta:'x',background:'#ffffff',foreground:'#000000',accent:'#00aa00'},photo:%s,history:[],approved:false}]" % json.dumps(PNG))
     salvar(pg); orig = pg.evaluate("current.id")
-    pg.click('#duplicate'); pg.wait_for_timeout(800)
+    pg.click('details.mais summary'); pg.click('#duplicate'); pg.wait_for_timeout(800)
     novo = pg.evaluate("current.id")
     assert novo != orig and len(est.campanhas) == 2
     fo, fn = est.campanhas[orig]['items'][0]['_foto'], est.campanhas[novo]['items'][0]['_foto']
