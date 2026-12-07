@@ -19,6 +19,12 @@
 //   identificar de onde a pessoa veio. Sem mensagem, usa 'Oi! Vi o anúncio "<título>" e quero saber mais.'. Se a Meta recusar a
 //   mensagem pronta, o anúncio NÃO é criado sem ela: a campanha é desfeita e o erro aparece na tela.
 //   proposta_aprovar {id} / proposta_ativar {id} / proposta_pausar {id} / proposta_recusar {id, obs?}
+// PÚBLICOS (07/12/2026, Ana: o estrategista precisa montar públicos, inclusive a lista de clientes da casa):
+//   publicos                     → públicos personalizados da conta (lista, semelhantes, engajamento…) + os criados pela Evah
+//   publico_previa {grupo}       → quantos contatos entrariam (clientes | ex_clientes | clientes_e_ex), já sem banidos e sem quem pediu para sair
+//   publico_clientes {grupo, nome?, semelhante?, confirmo_privacidade:true} → cria o público de lista na Meta e envia os contatos
+//       (telefone e e-mail embaralhados em SHA-256 aqui, a Meta nunca recebe o dado aberto); semelhante = cria também o público semelhante 1% Brasil.
+//   proposta_nova aceita incluir:[audience_id] e excluir:[audience_id] (só públicos da conta da unidade).
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
 
@@ -121,7 +127,8 @@ Deno.serve(async (req) => {
       mi = Math.min(Math.max(mi, 18), 65); ma = Math.min(Math.max(ma, mi), 65);
       const mensagem_inicial = String(p?.mensagem_inicial ?? "").trim().slice(0, 160) || null, saudacao = String(p?.saudacao ?? "").trim().slice(0, 300) || null;
       const local = p?.local === "regiao" ? "regiao" : "cidade";
-      return { genero, idade_min: mi, idade_max: ma, mensagem_inicial, saudacao, local };
+      const ids = (x: any) => (Array.isArray(x) ? x : []).map(String).filter((v: string) => /^\d{6,25}$/.test(v)).slice(0, 10);
+      return { genero, idade_min: mi, idade_max: ma, mensagem_inicial, saudacao, local, incluir: ids(p?.incluir), excluir: ids(p?.excluir) };
     };
     const acao = String(b?.acao ?? "");
 
@@ -193,6 +200,11 @@ Deno.serve(async (req) => {
           criativo_id: typeof a.criativo_id === "string" && UUID.test(a.criativo_id) ? a.criativo_id : null });
       }
       const pub = publico(b);
+      if (pub.incluir.length || pub.excluir.length) {
+        const daConta = new Set(((await graph(`act_${conta()}/customaudiences`, { fields: "id", limit: "500" })).data ?? []).map((a: any) => String(a.id)));
+        const fora = [...pub.incluir, ...pub.excluir].filter((id: string) => !daConta.has(id));
+        if (fora.length) throw new Falha(400, "Algum público escolhido não é desta conta de anúncios.");
+      }
       const justificativa = typeof b.campanha_id === "string" && UUID.test(b.campanha_id) ? `Peças da campanha da Evah Agência ${b.campanha_id}` : null;
       const [p] = await sql`insert into agencia.propostas (unidade, conta, nome, objetivo, justificativa, orcamento_diario, publico, anuncios, criado_por, usuario_id)
         values (${sc}, ${conta()}, ${nome}, ${b.objetivo ? String(b.objetivo).slice(0, 1000) : null}, ${justificativa}, ${orc}, ${sql.json(pub)}, ${sql.json(anuncios)}, 'agencia', ${eu}) returning *`;
@@ -227,6 +239,8 @@ Deno.serve(async (req) => {
         meta.campaign_id = camp.id;
         const targeting: any = { geo_locations: pub.local === "regiao" ? pubCfg.geo : pubCfg.cidade, age_min: pub.idade_min, age_max: pub.idade_max, targeting_automation: { advantage_audience: 0 } };
         if (pub.genero !== "todos") targeting.genders = [pub.genero === "masculino" ? 1 : 2];
+        if (pub.incluir.length) targeting.custom_audiences = pub.incluir.map((id: string) => ({ id }));
+        if (pub.excluir.length) targeting.excluded_custom_audiences = pub.excluir.map((id: string) => ({ id }));
         meta.avisos = [];
         const comPosicoes = (whats: boolean) => ({ ...targeting, publisher_platforms: whats ? ["facebook", "instagram", "whatsapp"] : ["facebook", "instagram"],
           facebook_positions: ["feed", "story", "facebook_reels"], instagram_positions: ["stream", "story", "explore", "reels"], ...(whats ? { whatsapp_positions: ["status"] } : {}) });
@@ -334,6 +348,85 @@ Deno.serve(async (req) => {
           ${sql.json({ status: "ACTIVE" })}, ${sql.json({ status: "PAUSED" })}, ${sql.json(r)})`;
       await sql`update agencia.propostas set status = 'pausada', atualizado_em = now() where id = ${p.id}`;
       return reply(200, { proposta: await comImagens(await proposta(p.id)) });
+    }
+
+    // ---------- Públicos ----------
+    const GRUPOS: Record<string, { rotulo: string; situacoes: string[] }> = {
+      clientes: { rotulo: "Clientes da casa (ativas)", situacoes: ["cliente"] },
+      ex_clientes: { rotulo: "Ex-clientes", situacoes: ["ex_cliente"] },
+      clientes_e_ex: { rotulo: "Clientes da casa e ex-clientes", situacoes: ["cliente", "ex_cliente"] },
+    };
+    async function contatosDoGrupo(grupo: string) {
+      const g = GRUPOS[grupo]; if (!g) throw new Falha(400, "Grupo inválido");
+      // Banidos e quem pediu para sair nunca entram.
+      return await sql.unsafe(`select c.telefone, c.email from ${sc}.atd_contatos c
+        where c.situacao = any($1::text[]) and c.telefone ~ '^\\+?55\\d{10,11}$'
+          and not exists (select 1 from ${sc}.atd_banidos b where b.contato_id = c.id)
+          and not exists (select 1 from ${sc}.atd_rec_optout o where o.contato_id = c.id)`, [g.situacoes]);
+    }
+    const sha = async (v: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+    if (acao === "publicos") {
+      const ct = conta();
+      let meta: any[] = [], erro_meta: string | null = null;
+      try {
+        meta = (await graph(`act_${ct}/customaudiences`, { fields: "id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound,operation_status,time_created", limit: "200" })).data ?? [];
+      } catch (e) { erro_meta = (e as Error).message; }
+      const nossos = await sql`select audience_id, nome, tipo, grupo, enviados, criado_em from agencia_estudio.meta_publicos where unidade = ${unidade} order by criado_em desc`;
+      const n = new Map(nossos.map((x: any) => [x.audience_id, x]));
+      const lista = meta.map((a: any) => ({ id: a.id, nome: a.name, tipo: a.subtype, tamanho_min: a.approximate_count_lower_bound ?? null, tamanho_max: a.approximate_count_upper_bound ?? null,
+        situacao: a.operation_status?.description ?? null, da_evah: n.has(a.id), grupo: n.get(a.id)?.grupo ?? null }));
+      return reply(200, { conta: ct, publicos: lista, erro_meta, grupos: Object.entries(GRUPOS).map(([k, v]) => ({ id: k, rotulo: v.rotulo })) });
+    }
+
+    if (acao === "publico_previa") {
+      const g = String(b.grupo ?? "");
+      const lista = await contatosDoGrupo(g);
+      return reply(200, { grupo: g, rotulo: GRUPOS[g].rotulo, contatos: lista.length, com_email: lista.filter((x: any) => x.email).length });
+    }
+
+    if (acao === "publico_clientes") {
+      if (b.confirmo_privacidade !== true) throw new Falha(400, "Confirme que o aviso de privacidade da clínica prevê o uso dos contatos para anúncios.");
+      const g = String(b.grupo ?? ""), ct = conta();
+      const lista = await contatosDoGrupo(g);
+      if (lista.length < 100) throw new Falha(400, "A Meta precisa de pelo menos 100 contatos para formar um público.");
+      const nome = (String(b.nome ?? "").trim() || `[EVAH] ${GRUPOS[g].rotulo}`).slice(0, 100);
+      let aud: any;
+      try {
+        aud = await graph(`act_${ct}/customaudiences`, { name: nome, subtype: "CUSTOM", customer_file_source: "USER_PROVIDED_ONLY",
+          description: `Criado pela Evah Agência em ${new Date().toLocaleDateString("pt-BR", { timeZone: TZ })}: ${GRUPOS[g].rotulo}, sem banidos e sem quem pediu para sair.` }, "POST");
+      } catch (e) {
+        const m = (e as Error).message;
+        if (/terms|termos|tos/i.test(m)) throw new Falha(400, "A conta de anúncios ainda não aceitou os Termos de Público Personalizado da Meta. Aceite em business.facebook.com/ads/manage/customaudiences/tos.php e tente de novo.");
+        throw e;
+      }
+      const linhas: string[][] = [];
+      for (const x of lista) linhas.push([await sha(String(x.telefone).replace(/\D/g, "")), x.email ? await sha(String(x.email).trim().toLowerCase()) : ""]);
+      let enviados = 0;
+      try {
+        for (let i = 0; i < linhas.length; i += 5000) {
+          const parte = linhas.slice(i, i + 5000);
+          await graph(`${aud.id}/users`, { payload: JSON.stringify({ schema: ["PHONE", "EMAIL"], data: parte }) }, "POST");
+          enviados += parte.length;
+        }
+      } catch (e) {
+        try { await graph(aud.id, {}, "DELETE"); } catch { /* segue */ }
+        throw new Falha(502, "A Meta não aceitou a lista: " + (e as Error).message);
+      }
+      await sql`insert into agencia_estudio.meta_publicos (unidade, conta, audience_id, nome, tipo, grupo, enviados, criado_por)
+        values (${unidade}, ${ct}, ${aud.id}, ${nome}, 'lista', ${g}, ${enviados}, ${eu})`; // registro: agencia_estudio.meta_publicos (quem, quando, quantos)
+      let semelhante: any = null, aviso: string | null = null;
+      if (b.semelhante === true) {
+        try {
+          const s2 = await graph(`act_${ct}/customaudiences`, { name: `[EVAH] Semelhante 1% · ${GRUPOS[g].rotulo}`.slice(0, 100), subtype: "LOOKALIKE", origin_audience_id: aud.id,
+            lookalike_spec: JSON.stringify({ country: "BR", ratio: 0.01, type: "similarity" }) }, "POST");
+          await sql`insert into agencia_estudio.meta_publicos (unidade, conta, audience_id, nome, tipo, grupo, origem_audience_id, criado_por)
+            values (${unidade}, ${ct}, ${s2.id}, ${"[EVAH] Semelhante 1% · " + GRUPOS[g].rotulo}, 'semelhante', ${g}, ${aud.id}, ${eu})`;
+          semelhante = { id: s2.id };
+        } catch (e) { aviso = "O público de clientes foi criado, mas a Meta não aceitou o semelhante agora (tente de novo em algumas horas): " + (e as Error).message; }
+      }
+      return reply(200, { publico: { id: aud.id, nome, enviados }, semelhante, aviso,
+        nota: "A Meta leva algumas horas para cruzar a lista. O tamanho aparece depois em Públicos." });
     }
 
     throw new Falha(400, "Ação inválida");
