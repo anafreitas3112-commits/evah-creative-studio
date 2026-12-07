@@ -43,6 +43,11 @@ def montar(b, est, largura=1280, altura=900):
         b = json.loads(route.request.post_data or '{}')
         res = {'lead': 'Oi! Tudo bem? Chegou novidade aqui na clínica: preenchimento labial natural, pensado para quem tem 40+. Quer agendar uma avaliação sem compromisso?',
                'casa': 'Oi, querida! Você que já é da casa vai amar: preenchimento labial com resultado natural. Separei um horário de avaliação para você esta semana, quer?'} if b.get('action') == 'mensagens' else {}
+        if b.get('action') == 'design':
+            res = dict(b.get('layout') or {}, headline='Gordura localizada tem solução', style='overlay')
+        if b.get('action') == 'anuncios_meta':
+            res = {'genero': 'feminino', 'idade_min': 40, 'idade_max': 65, 'mensagem_inicial': 'Oi! Quero saber sobre gordura localizada', 'saudacao': 'Olá! Que bom que você chamou.',
+                   'anuncios': [{'angulo': 'Resultado sem cirurgia', 'titulo': 'Gordura localizada tem saída', 'texto': 'Aquela gordurinha que não sai com dieta? Tem tratamento sem cirurgia. Chama no WhatsApp e agende sua avaliação.'}]}
         route.fulfill(status=200, headers={'Content-Type': 'application/json'}, body=json.dumps({'result': res, 'id': 'x'}))
     pg.route('**/api/**', ia)
     sessao = {'access_token': 'TOK', 'refresh_token': 'R', 'expires_at': int(time.time() * 1000) + 3600_000}
@@ -138,14 +143,23 @@ with sync_playwright() as p:
         # Campanhas na Meta: propor com as peças aprovadas, aprovar (cria pausada), ativar; números da Meta
         pg.click('#biblioVoltar'); pg.wait_for_selector('#homeView:not([hidden])')
         pg.click('#campaignList article.camp:has-text("Gordura localizada 40+") button:has-text("Abrir")'); pg.wait_for_selector('#results:not([hidden])')
-        pg.click('#stageNav button:has-text("Publicar na Meta")'); pg.wait_for_selector('#mediaStage:not([hidden]) .meta-peca')
+        pg.click('#stageNav button:has-text("Publicar na Meta")'); pg.wait_for_selector('#mediaStage:not([hidden]) .meta-ideia')
         assert pg.locator('#stageNav button').count() == 4
         pg.wait_for_selector('#mediaStage .aviso:not([hidden])'); pg.wait_for_timeout(500)
         foto(pg, '9-publicar-meta')
-        pg.fill('#mediaStage input[type=number] >> nth=0', '25')
+        pg.click('#mediaStage button:has-text("Gerar versão Stories")'); pg.wait_for_selector('#mediaStage button:has-text("Aprovar Stories")')
+        pg.click('#mediaStage button:has-text("Aprovar Stories")'); pg.wait_for_selector('#mediaStage figcaption:has-text("Stories 9:16 ✓")')
+        pg.click('#mediaStage button:has-text("Escrever com a Evah")'); pg.wait_for_function("document.querySelector('#mediaStage .meta-textos textarea').value.startsWith('Aquela')")
+        assert pg.input_value('#mediaStage input[type=number] >> nth=1') == '40'
+        pg.fill('#mediaStage input[type=number] >> nth=0', '25'); pg.dispatch_event('#mediaStage input[type=number] >> nth=0', 'change')
+        pg.wait_for_timeout(300); foto(pg, '9b-publicar-pronto')
         pg.click('#mediaStage button:has-text("Criar na Meta (pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
-        assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] and nova['campanha_id'], nova
+        assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] == 'Gordura localizada tem saída' and nova['campanha_id'], nova
+        assert nova['anuncios'][0]['png_base64_vertical'] and nova['idade_min'] == 40 and nova['mensagem_inicial'].startswith('Oi!'), {k: v for k, v in nova.items() if k != 'anuncios'}
+        import base64 as _b, struct as _s
+        def _tam(b64): d = _b.b64decode(b64); return _s.unpack('>II', d[16:24])
+        assert _tam(nova['anuncios'][0]['png_base64']) == (1080, 1350) and _tam(nova['anuncios'][0]['png_base64_vertical']) == (1080, 1920)
         pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
         assert MS.propostas[0]['status'] == 'ativa'
         foto(pg, '10-proposta-no-ar')

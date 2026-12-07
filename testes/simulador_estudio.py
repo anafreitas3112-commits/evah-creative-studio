@@ -178,8 +178,9 @@ class MetaSim:
             if not b.get('anuncios'): return falha('Escolha pelo menos uma peça aprovada')
             for x in b['anuncios']:
                 assert base64.b64decode(x['png_base64'])[:4] == b'\x89PNG'
+                if x.get('png_base64_vertical'): assert base64.b64decode(x['png_base64_vertical'])[:4] == b'\x89PNG'
             p = {'id': str(uuid.uuid4()), 'status': 'aguardando', 'nome': b['nome'], 'orcamento_diario': b['orcamento_diario'], 'criado_por': 'agencia',
-                 'publico': {'genero': b['genero'], 'idade_min': b['idade_min'], 'idade_max': b['idade_max']}, 'justificativa': 'Peças da campanha da Evah Agência ' + b.get('campanha_id', ''),
+                 'publico': {'genero': b['genero'], 'idade_min': b['idade_min'], 'idade_max': b['idade_max'], 'mensagem_inicial': b.get('mensagem_inicial')}, 'justificativa': 'Peças da campanha da Evah Agência ' + b.get('campanha_id', ''),
                  'anuncios': [{'titulo': x['titulo'], 'texto': x['texto'], 'imagem_url': 'data:image/png;base64,' + x['png_base64']} for x in b['anuncios']]}
             self.propostas.insert(0, p); return ok({'proposta': p})
         p = next((x for x in self.propostas if x['id'] == b.get('id')), None)
@@ -187,4 +188,6 @@ class MetaSim:
         prox = {'proposta_aprovar': ('aguardando', 'publicada'), 'proposta_ativar': ('publicada', 'ativa'), 'proposta_pausar': ('ativa', 'pausada'), 'proposta_recusar': ('aguardando', 'recusada')}.get(a)
         if not prox: return falha('Ação inválida')
         if p['status'] != prox[0] and not (a == 'proposta_ativar' and p['status'] == 'pausada'): return falha('Status errado')
-        p['status'] = prox[1]; return ok({'proposta': p})
+        p['status'] = prox[1]
+        if a == 'proposta_aprovar': p['meta'] = {'posicionamentos': 'facebook, instagram e status do WhatsApp', 'avisos': [], 'ads': [{'formato': 'feed 4:5 + stories 9:16, com mensagem pronta'}]}
+        return ok({'proposta': p})
