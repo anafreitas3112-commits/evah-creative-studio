@@ -210,7 +210,7 @@ def _(b):
     pg.wait_for_function("document.getElementById('library').options.length>0")
     n0 = pg.evaluate("document.getElementById('library').options.length")
     pg.click('#new'); pg.wait_for_timeout(500)
-    for nome in ['1. Briefing', '2. Estratégia', '3. Criativos', '4. Publicar na Meta']:
+    for nome in ['1. Briefing', '2. Estratégia', '3. Criativos', '4. Publicar']:
         pg.click(f'#stageNav button:has-text("{nome}")'); pg.wait_for_timeout(150)
     pg.click('#backHome'); pg.wait_for_timeout(300)
     n1 = pg.evaluate("document.getElementById('library').options.length")

@@ -230,6 +230,8 @@
     equipeLiberar: function (dados) { return chamar("equipe_liberar", dados); },
     equipeRetirar: function (id) { return chamar("equipe_retirar", { id: id }); },
     equipeStatus: function () { return chamar("equipe_status"); },
+    // Status dos celulares (07/12/2026): postar a arte no status dos números da unidade (Stevo), escolhendo os números.
+    status: function (acao, dados) { return chamar("status_" + acao, dados); },
     // Campanhas na Meta (07/12/2026): propor, aprovar (cria pausada), ativar dentro das travas, pausar; números por campanha.
     meta: function (acao, dados) { return chamar(acao, dados, "agencia-meta"); },
     // Fale com a Evah (07/12/2026): conversa que monta o briefing; cartões de ação executados pelo app.
