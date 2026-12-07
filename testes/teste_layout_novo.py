@@ -143,10 +143,9 @@ with sync_playwright() as p:
         pg.wait_for_selector('#mediaStage .aviso:not([hidden])'); pg.wait_for_timeout(500)
         foto(pg, '9-publicar-meta')
         pg.fill('#mediaStage input[type=number] >> nth=0', '25')
-        pg.click('#mediaStage button:has-text("Propor esta campanha")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Para aprovar")')
+        pg.click('#mediaStage button:has-text("Criar na Meta (pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
         assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] and nova['campanha_id'], nova
-        pg.click('#mediaStage article.camp button:has-text("Aprovar (cria pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
         assert MS.propostas[0]['status'] == 'ativa'
         foto(pg, '10-proposta-no-ar')
