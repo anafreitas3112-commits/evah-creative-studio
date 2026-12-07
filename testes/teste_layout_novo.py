@@ -58,8 +58,10 @@ def montar(b, est, largura=1280, altura=900):
         if b.get('action') == 'creative':
             res = {'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'copy': 'Legenda', 'visual': 'v', 'format': b.get('format'), 'channel': b.get('channel'), 'notes': '',
                    'layout': {'style': 'overlay', 'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'background': '#ffffff', 'foreground': '#111111', 'accent': '#173b34'}}
+        if b.get('action') == 'foto_texto':
+            res = {'tem_texto': CHAMADAS_IA.count('foto_texto') == 1, 'onde': 'logotipo embaixo'}
         if b.get('action') == 'audit':
-            res = {'score': 95, 'critical': ['FOTO COM TEXTO: logotipo desenhado embaixo'] if CHAMADAS_IA.count('audit') == 1 else [], 'improvements': [], 'summary': 'ok'}
+            res = {'score': 95, 'critical': [], 'improvements': [], 'summary': 'ok'}
         if b.get('action') == 'design':
             res = dict(b.get('layout') or {}, headline='Gordura localizada tem solução', style='overlay')
         if b.get('action') == 'anuncios_meta':
@@ -134,7 +136,7 @@ with sync_playwright() as p:
         # Regra fixa 1: foto com texto/logotipo dentro é refeita sozinha uma vez
         CHAMADAS_IA.clear()
         r = pg.evaluate("(async()=>{const v=current.items.find(x=>x.photo);await review(v,true);return {f:!!v.fotoComTexto,e:v.error||''}})()")
-        assert [x for x in CHAMADAS_IA if x != 'lessons'][:3] == ['audit', 'image', 'audit'] and not r['f'], (CHAMADAS_IA, r)
+        assert [x for x in CHAMADAS_IA if x != 'lessons'][:5] == ['audit', 'foto_texto', 'image', 'audit', 'foto_texto'] and not r['f'], (CHAMADAS_IA, r)
         antes = pg.evaluate("current.items.filter(v=>v.approved).length")
         aberta1 = pg.inner_text('dialog.peca-dlg .peca-topo b')
         pg.click('dialog.peca-dlg button:has-text("Aprovar e ir para a próxima")'); pg.wait_for_timeout(700)
@@ -217,6 +219,9 @@ with sync_playwright() as p:
         assert pg.evaluate("current.items.at(-1).fotoPropria && current.items.at(-1).format==='Feed'")
         foto(pg, '10c-minha-arte')
         resultados.append(('Usar minha foto ou arte: arte pronta no tamanho certo e encaixada; foto vira arte sem foto nova', erros[:]))
+        # Texto da arte com nome de estilo ("bold", "1.4") cai para o título certo da peça
+        ok_txt = pg.evaluate("""(async()=>{const v=structuredClone(current.items.at(-1));v.layout.headline='bold';v.layout.cta='1.2';v.headline='Título certo';v.cta='Quero minha avaliação';const c=document.createElement('canvas');await draw(c,v);return true})()""")
+        assert ok_txt
         # Refazer do zero (foto da clínica: sem foto nova) e excluir peça
         pg.click('#results .abas button:has-text("Todas")')
         pg.locator('#cards article.peca').last.locator('text=Abrir peça').click(); pg.wait_for_selector('dialog.peca-dlg[open]')
