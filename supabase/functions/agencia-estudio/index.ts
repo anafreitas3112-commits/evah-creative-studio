@@ -11,6 +11,8 @@
 //   subir_foto {campanha_id, base64, mime} -> grava a imagem e devolve o caminho
 //   salvar {campanha, importacao?} -> grava tudo (versão de controle; até 4 versões por criativo)
 //   registrar_uso {...} -> uma linha em uso_ia (chamado pelas APIs de IA)
+//   aprendizado     -> regras que a unidade aprendeu com o auditor (entram em toda criação, ajuste e revisão)
+//   aprendizado_salvar {regras, origem, detalhe?} -> grava a lista nova de regras (guarda o histórico)
 //   biblioteca      -> todos os conteúdos (criativos) das campanhas não arquivadas da unidade, com link da foto (Biblioteca)
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -111,6 +113,26 @@ Deno.serve(async (req) => {
         photo: r.foto ? mapa[r.foto] ?? null : null, brand: r.marca, approved: r.aprovado, conceptNumber: r.conceito_numero ?? undefined,
         updated: Number(r.atualizado),
       })) });
+    }
+
+    // Aprendizado do auditor (07/12/2026): o que a revisão apontou vira regra para as próximas peças da unidade.
+    if (acao === "aprendizado") {
+      const [r] = await sql`select regras, atualizado_em from agencia_estudio.aprendizado where unidade = ${unidade}`;
+      return reply(200, { regras: r?.regras ?? [], atualizado: r ? new Date(r.atualizado_em).getTime() : null });
+    }
+    if (acao === "aprendizado_salvar") {
+      const regras = (Array.isArray(b.regras) ? b.regras : []).map((x: unknown) => txt(x, 240).trim()).filter(Boolean);
+      const unicas = [...new Set(regras)].slice(0, 20);
+      const origem = b.origem === "manual" ? "manual" : "auditor";
+      await sql.begin(async (t) => {
+        const [antes] = await t`select regras from agencia_estudio.aprendizado where unidade = ${unidade} for update`;
+        await t`insert into agencia_estudio.aprendizado (unidade, regras, atualizado_em, atualizado_por)
+          values (${unidade}, ${t.json(unicas)}, now(), ${eu.user_id})
+          on conflict (unidade) do update set regras = excluded.regras, atualizado_em = now(), atualizado_por = excluded.atualizado_por`;
+        await t`insert into agencia_estudio.aprendizado_historico (unidade, regras_antes, regras_depois, origem, detalhe, criado_por)
+          values (${unidade}, ${J(t, antes?.regras ?? null)}, ${t.json(unicas)}, ${origem}, ${J(t, b.detalhe ?? null)}, ${eu.user_id})`;
+      });
+      return reply(200, { regras: unicas });
     }
 
     if (acao === "existe") {

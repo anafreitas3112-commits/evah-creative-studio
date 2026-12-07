@@ -221,6 +221,9 @@
     fotoLocal: fotoLocal,
     todasCompletas: todasCompletas,
     // Biblioteca de conteúdos: criativos de todas as campanhas ativas da unidade.
+    // Regras aprendidas com o auditor (por unidade).
+    aprendizado: function () { return chamar("aprendizado").then(function (j) { return j.regras || []; }); },
+    salvarAprendizado: function (regras, origem, detalhe) { return chamar("aprendizado_salvar", { regras: regras, origem: origem, detalhe: detalhe }).then(function (j) { return j.regras || []; }); },
     biblioteca: function () { return chamar("biblioteca").then(function (j) { return j.itens || []; }); },
     enviarAntigas: enviarAntigas,
   };
