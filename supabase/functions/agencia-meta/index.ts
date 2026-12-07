@@ -1,0 +1,287 @@
+// agencia-meta (07/12/2026, Ana): campanhas na Meta dentro da Evah Agência.
+// Mesmo fluxo e mesmas travas da Evah Marketing (agencia.propostas, agencia.travas, agencia.acoes, agencia.checar_acao):
+//   a Agência PROPÕE a campanha com as peças aprovadas → a administradora APROVA (cria PAUSADA na conta do piloto)
+//   → ATIVA só se passar nas travas → pode PAUSAR sempre. Nada vai ao ar sem os dois cliques dela.
+// Também mostra os números da Meta por campanha (gasto, impressões, cliques, conversas, custo por conversa), lidos das tabelas
+// que o meta-sync já atualiza. Não lê o CRM (análise de venda fica na Evah Marketing).
+// Quem pode: administradora da unidade ou gestão da rede no login do Agência (contas.acessos, sistema agencia).
+// Token da Meta: cofre do Supabase (dash.get_meta_token), pela clínica ligada à conta em agencia_estudio.meta_contas.
+// POST {acao, unidade, ...}:
+//   situacao                     → travas, gasto de hoje e do mês, o que está ativo agora na conta do piloto
+//   numeros {de, ate}            → números da Meta por campanha (todas as contas da clínica) + avisos simples
+//   propostas                    → campanhas propostas pela Agência e pela Evah Marketing, com as imagens
+//   proposta_nova {nome, objetivo?, orcamento_diario, genero, idade_min, idade_max, campanha_id?, anuncios:[{criativo_id?, titulo, texto, png_base64}]}
+//   proposta_aprovar {id} / proposta_ativar {id} / proposta_pausar {id} / proposta_recusar {id, obs?}
+import { createClient } from "npm:@supabase/supabase-js@2.49.4";
+import postgres from "npm:postgres@3.4.4";
+
+const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 2, idle_timeout: 5, max_lifetime: 60, connect_timeout: 10 });
+const SB_URL = Deno.env.get("SUPABASE_URL")!, SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const admin = createClient(SB_URL, SB_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+const BUCKET = "agencia-estudio", GRAPH = "https://graph.facebook.com/v21.0", TZ = "America/Sao_Paulo";
+const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json", "Cache-Control": "no-store" } });
+class Falha extends Error { constructor(public status: number, msg: string) { super(msg); } }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATA = /^\d{4}-\d{2}-\d{2}$/;
+const brl = (v: any) => "R$ " + Number(v ?? 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const MAX_ANUNCIOS = 3;
+
+// Dados fixos da publicação por unidade (página, Instagram, WhatsApp oficial e região). Hoje só Indaiatuba publica.
+const PUBLICACAO: Record<string, any> = {
+  indaiatuba: { pagina: "267949363068451", instagram: "17841467084440948", whats: "5519986091238",
+    geo: { custom_locations: [
+      { latitude: -23.048893, longitude: -47.349701, radius: 7, distance_unit: "kilometer" },
+      { latitude: -23.099682, longitude: -47.217865, radius: 12, distance_unit: "kilometer" },
+      { latitude: -23.152094, longitude: -47.05616, radius: 10, distance_unit: "kilometer" }], location_types: ["home", "recent"] } },
+};
+
+async function links(caminhos: string[]) {
+  const unicos = [...new Set(caminhos.filter(Boolean))];
+  if (!unicos.length) return {} as Record<string, string>;
+  const { data } = await admin.storage.from(BUCKET).createSignedUrls(unicos, 3600);
+  return Object.fromEntries((data ?? []).filter((d: any) => d.signedUrl).map((d: any) => [d.path, d.signedUrl]));
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+  if (req.method !== "POST") return reply(405, { erro: "Método não permitido" });
+  const auth = req.headers.get("Authorization") || "";
+  if (!/^Bearer [^\s]+$/.test(auth)) return reply(401, { erro: "Entre novamente." });
+  try {
+    const { data: u, error: ue } = await admin.auth.getUser(auth.slice(7));
+    if (ue || !u.user) throw new Falha(401, "Entre novamente.");
+    const b = await req.json().catch(() => ({}));
+    const unidade = typeof b?.unidade === "string" && /^[a-z0-9_]{1,60}$/.test(b.unidade) ? b.unidade : "";
+    const [ok] = await sql`select pe.user_id from contas.pessoas pe join contas.acessos a on a.user_id = pe.user_id
+      join contas.unidades un on un.slug = ${unidade} and un.ativo
+      where pe.user_id = ${u.user.id} and pe.ativo and not pe.trocar_senha and a.ativo and a.sistema = 'agencia'
+        and ((a.papel = 'admin' and a.unidade = ${unidade}) or a.papel = 'rede') limit 1`;
+    if (!unidade || !ok) throw new Falha(403, "Campanhas na Meta são só para a administradora da unidade.");
+    const eu = u.user.id;
+    const [mc] = await sql`select conta_id, evah_unidade from agencia_estudio.meta_contas where unidade = ${unidade} and ativo and origem = 'evah' order by principal desc, id limit 1`;
+    if (!mc) throw new Falha(404, "Esta unidade ainda não tem conta de anúncios ligada.");
+    const sc = String(mc.evah_unidade);
+    if (!/^[a-z_]{3,30}$/.test(sc)) throw new Falha(500, "Configuração inválida.");
+    const [tr] = await sql`select * from agencia.travas where unidade = ${sc}`;
+
+    async function tokenMeta() {
+      const [c] = await sql`select dash.get_meta_token(c."locationID") as t from public.clinicas c where c.shcema = ${sc} limit 1`;
+      if (!c?.t) throw new Falha(500, "A ligação com a Meta não está configurada.");
+      return String(c.t);
+    }
+    async function graph(caminho: string, params: Record<string, string> = {}, metodo = "GET") {
+      const token = await tokenMeta();
+      const url = new URL(`${GRAPH}/${caminho}`);
+      const init: RequestInit = { method: metodo, signal: AbortSignal.timeout(20000) };
+      if (metodo === "GET") { for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v); url.searchParams.set("access_token", token); }
+      else init.body = new URLSearchParams({ ...params, access_token: token });
+      const r = await fetch(url, init);
+      const j: any = await r.json().catch(() => ({}));
+      if (!r.ok || j?.error) {
+        const e = j?.error ?? {};
+        if ((e.code === 200 || e.code === 10 || /permission|ads_management/i.test(String(e.message ?? ""))) && metodo !== "GET")
+          throw new Falha(502, "A ligação com a Meta só tem permissão de leitura. É preciso um token com ads_management no cofre.");
+        throw new Falha(502, `Meta: ${e.error_user_msg || e.message || r.status}`);
+      }
+      return j;
+    }
+    async function situacaoConta(conta: string) {
+      const f = JSON.stringify([{ field: "effective_status", operator: "IN", value: ["ACTIVE"] }]);
+      const camps = (await graph(`act_${conta}/campaigns`, { fields: "id,name,daily_budget", filtering: f, limit: "200" })).data ?? [];
+      const conjs = (await graph(`act_${conta}/adsets`, { fields: "id,daily_budget", filtering: f, limit: "200" })).data ?? [];
+      const orc = camps.reduce((a: number, c: any) => a + Number(c.daily_budget || 0), 0) + conjs.reduce((a: number, c: any) => a + Number(c.daily_budget || 0), 0);
+      return { campanhas: camps.map((c: any) => ({ id: c.id, nome: c.name, diario: c.daily_budget ? Number(c.daily_budget) / 100 : null })), orcamento_diario: orc / 100 };
+    }
+    const travas = () => { if (!tr) throw new Falha(500, "Travas não configuradas para esta unidade."); return tr; };
+    const conta = () => travas().contas_permitidas[0] as string;
+    async function proposta(id: unknown) {
+      if (typeof id !== "string" || !UUID.test(id)) throw new Falha(400, "Proposta inválida");
+      const [p] = await sql`select * from agencia.propostas where id = ${id} and unidade = ${sc}`;
+      if (!p) throw new Falha(404, "Proposta não encontrada");
+      return p;
+    }
+    async function comImagens(p: any) {
+      const m = await links((p.anuncios ?? []).map((a: any) => a.imagem_path));
+      return { ...p, anuncios: (p.anuncios ?? []).map((a: any) => ({ ...a, imagem_url: a.imagem_path ? m[a.imagem_path] ?? null : null })) };
+    }
+    const publico = (p: any) => {
+      const genero = ["masculino", "feminino"].includes(String(p?.genero)) ? String(p.genero) : "todos";
+      let mi = Math.round(Number(p?.idade_min) || 24), ma = Math.round(Number(p?.idade_max) || 65);
+      mi = Math.min(Math.max(mi, 18), 65); ma = Math.min(Math.max(ma, mi), 65);
+      return { genero, idade_min: mi, idade_max: ma };
+    };
+    const acao = String(b?.acao ?? "");
+
+    if (acao === "situacao") {
+      const t = travas(), ct = conta();
+      const [g] = await sql.unsafe(`select coalesce(sum(spend) filter (where dia = (now() at time zone '${TZ}')::date), 0)::float hoje,
+          coalesce(sum(spend) filter (where dia >= date_trunc('month', (now() at time zone '${TZ}'))::date), 0)::float mes
+        from ${sc}.meta_anuncios_diario where ad_account_id in ($1, $2)`, [ct, "act_" + ct]);
+      let ao_vivo: any = null, erro_meta: string | null = null;
+      try { ao_vivo = await situacaoConta(ct); } catch (e) { erro_meta = (e as Error).message; }
+      return reply(200, { conta: ct, teto_diario: Number(t.teto_diario), teto_mensal: Number(t.teto_mensal), max_mudancas_dia: t.max_mudancas_dia,
+        parado: t.parado, gasto: g, ao_vivo, erro_meta, publica: !!PUBLICACAO[sc] });
+    }
+
+    if (acao === "numeros") {
+      const de = DATA.test(String(b.de ?? "")) ? String(b.de) : null, ate = DATA.test(String(b.ate ?? "")) ? String(b.ate) : null;
+      if (!de || !ate || ate < de) throw new Falha(400, "Período inválido");
+      const linhas = await sql.unsafe(`select coalesce(m.campaign_id, 'sem') campanha_id, coalesce(max(m.campaign_name), 'Campanha sem nome') campanha,
+          max(d.ad_account_id) conta, sum(d.spend)::float gasto, sum(d.impressoes)::int impressoes,
+          sum(d.cliques)::int cliques, sum(d.conversas)::int conversas, bool_or(m.situacao = 'ACTIVE') ativa
+        from ${sc}.meta_anuncios_diario d left join ${sc}.meta_anuncios m on m.ad_id = d.ad_id
+        where d.dia between $1::date and $2::date group by 1 having sum(d.spend) > 0 order by sum(d.spend) desc limit 60`, [de, ate]);
+      const tot = linhas.reduce((a: any, l: any) => ({ gasto: a.gasto + l.gasto, conversas: a.conversas + l.conversas, cliques: a.cliques + l.cliques, impressoes: a.impressoes + l.impressoes }),
+        { gasto: 0, conversas: 0, cliques: 0, impressoes: 0 });
+      const media = tot.conversas ? tot.gasto / tot.conversas : null;
+      const out = linhas.map((l: any) => {
+        const cpc = l.conversas ? l.gasto / l.conversas : null, avisos: string[] = [];
+        if (!l.conversas && l.gasto >= 30) avisos.push(`gastou ${brl(l.gasto)} sem nenhuma conversa`);
+        else if (cpc && media && cpc > media * 1.6 && l.gasto >= 30) avisos.push(`custo por conversa ${brl(cpc)}, bem acima da média (${brl(media)})`);
+        else if (cpc && media && cpc < media * 0.7 && l.conversas >= 5) avisos.push(`custo por conversa abaixo da média: candidata a receber mais verba`);
+        if (l.impressoes > 2000 && l.cliques / l.impressoes < 0.004) avisos.push("poucos cliques para tanta gente vendo: vale trocar o criativo");
+        return { ...l, conta: String(l.conta || "").replace("act_", ""), custo_conversa: cpc, ctr: l.impressoes ? l.cliques / l.impressoes : null, avisos };
+      });
+      const [sync] = await sql.unsafe(`select max(sincronizado_em) em from ${sc}.meta_anuncios_diario`);
+      return reply(200, { de, ate, campanhas: out, total: { ...tot, custo_conversa: media }, atualizado_em: sync?.em ?? null });
+    }
+
+    if (acao === "propostas") {
+      const ps = await sql`select * from agencia.propostas where unidade = ${sc} order by criado_em desc limit 30`;
+      const out = []; for (const p of ps) out.push(await comImagens(p));
+      return reply(200, { propostas: out, teto_diario: tr ? Number(tr.teto_diario) : null, parado: tr?.parado ?? null, publica: !!PUBLICACAO[sc] });
+    }
+
+    if (acao === "proposta_nova") {
+      const t = travas();
+      if (!PUBLICACAO[sc]) throw new Falha(400, "Publicação ainda não configurada para esta unidade.");
+      const nome = String(b.nome ?? "").trim().slice(0, 120);
+      if (!nome) throw new Falha(400, "Dê um nome para a campanha");
+      const orc = Math.round(Number(b.orcamento_diario) * 100) / 100;
+      if (!(orc >= 6)) throw new Falha(400, "Verba mínima de R$ 6 por dia");
+      if (orc > Number(t.teto_diario)) throw new Falha(400, `A verba passa do teto diário de ${brl(t.teto_diario)}`);
+      const lista = (Array.isArray(b.anuncios) ? b.anuncios : []).slice(0, MAX_ANUNCIOS);
+      if (!lista.length) throw new Falha(400, "Escolha pelo menos uma peça aprovada");
+      const anuncios: any[] = [];
+      for (const [i, a] of lista.entries()) {
+        const titulo = String(a?.titulo ?? "").trim().slice(0, 60), texto = String(a?.texto ?? "").trim().slice(0, 2000);
+        if (!titulo || !texto) throw new Falha(400, `O anúncio ${i + 1} precisa de título e texto`);
+        if (typeof a.png_base64 !== "string" || !a.png_base64 || a.png_base64.length > 11_000_000) throw new Falha(400, `Falta a arte do anúncio ${i + 1}`);
+        const bytes = Uint8Array.from(atob(a.png_base64), (c) => c.charCodeAt(0));
+        const caminho = `${unidade}/meta/${crypto.randomUUID()}.png`;
+        const { error } = await admin.storage.from(BUCKET).upload(caminho, bytes, { contentType: "image/png", upsert: false });
+        if (error) throw new Falha(500, "Não foi possível guardar a arte.");
+        anuncios.push({ titulo, texto, imagem_path: caminho, image_hash: null, criativo_id: typeof a.criativo_id === "string" && UUID.test(a.criativo_id) ? a.criativo_id : null });
+      }
+      const pub = publico(b);
+      const justificativa = typeof b.campanha_id === "string" && UUID.test(b.campanha_id) ? `Peças da campanha da Evah Agência ${b.campanha_id}` : null;
+      const [p] = await sql`insert into agencia.propostas (unidade, conta, nome, objetivo, justificativa, orcamento_diario, publico, anuncios, criado_por, usuario_id)
+        values (${sc}, ${conta()}, ${nome}, ${b.objetivo ? String(b.objetivo).slice(0, 1000) : null}, ${justificativa}, ${orc}, ${sql.json(pub)}, ${sql.json(anuncios)}, 'agencia', ${eu}) returning *`;
+      return reply(200, { proposta: await comImagens(p) });
+    }
+
+    if (acao === "proposta_recusar") {
+      const p = await proposta(b.id);
+      if (!["aguardando", "erro"].includes(p.status)) throw new Falha(400, "Só dá para recusar antes de criar na Meta");
+      await sql`update agencia.propostas set status = 'recusada', obs = ${b.obs ? String(b.obs).slice(0, 1000) : null}, atualizado_em = now() where id = ${p.id}`;
+      return reply(200, { proposta: await comImagens(await proposta(p.id)) });
+    }
+
+    if (acao === "proposta_aprovar") {
+      const p = await proposta(b.id), t = travas(), pubCfg = PUBLICACAO[sc];
+      if (!pubCfg) throw new Falha(400, "Publicação ainda não configurada para esta unidade.");
+      if (!["aguardando", "erro"].includes(p.status)) throw new Falha(400, p.status === "recusada" ? "Essa proposta foi recusada" : "Essa campanha já foi criada");
+      if (!t.contas_permitidas.includes(p.conta)) throw new Falha(400, "Conta fora do piloto: a Evah não mexe nela");
+      if (t.parado) throw new Falha(400, "O parar tudo está ligado. Desligue na Evah Marketing (aba Segurança) para criar campanhas.");
+      if (Number(p.orcamento_diario) > Number(t.teto_diario)) throw new Falha(400, `A verba passa do teto diário de ${brl(t.teto_diario)}`);
+      const [chk] = await sql`select agencia.checar_acao(${sc}, ${p.conta}, 'criar_campanha', 0, 0) as r`;
+      if (!chk.r?.ok) throw new Falha(400, chk.r?.motivo ?? "Barrado pela trava");
+      const sem = (p.anuncios ?? []).findIndex((a: any) => !a.imagem_path);
+      if (sem >= 0) throw new Falha(400, `Falta a imagem do anúncio ${sem + 1}`);
+      const [lk] = await sql`update agencia.propostas set status = 'publicando', aprovado_por = ${eu}, aprovado_em = now(), erro = null, atualizado_em = now()
+        where id = ${p.id} and status in ('aguardando','erro') returning id`;
+      if (!lk) throw new Falha(409, "Essa proposta já está sendo criada");
+      const meta: any = { ads: [] }, anuncios = [...p.anuncios], pub = publico(p.publico);
+      try {
+        const camp = await graph(`act_${p.conta}/campaigns`, { name: `[EVAH] ${p.nome}`, objective: "OUTCOME_ENGAGEMENT", status: "PAUSED",
+          special_ad_categories: "[]", daily_budget: String(Math.round(Number(p.orcamento_diario) * 100)), bid_strategy: "LOWEST_COST_WITHOUT_CAP" }, "POST");
+        meta.campaign_id = camp.id;
+        const targeting: any = { geo_locations: pubCfg.geo, age_min: pub.idade_min, age_max: pub.idade_max, targeting_automation: { advantage_audience: 0 } };
+        if (pub.genero !== "todos") targeting.genders = [pub.genero === "masculino" ? 1 : 2];
+        const conj = await graph(`act_${p.conta}/adsets`, { name: `[EVAH] ${p.nome} · ${pub.genero} ${pub.idade_min}-${pub.idade_max}`, campaign_id: camp.id, status: "ACTIVE",
+          billing_event: "IMPRESSIONS", optimization_goal: "CONVERSATIONS", destination_type: "WHATSAPP",
+          promoted_object: JSON.stringify({ page_id: pubCfg.pagina, whatsapp_phone_number: pubCfg.whats }), targeting: JSON.stringify(targeting) }, "POST");
+        meta.adset_id = conj.id;
+        for (let i = 0; i < anuncios.length; i++) {
+          const a = anuncios[i];
+          let hash = a.image_hash;
+          if (!hash) {
+            const { data: arq, error } = await admin.storage.from(BUCKET).download(a.imagem_path);
+            if (error || !arq) throw new Falha(400, "A imagem do anúncio sumiu: proponha de novo");
+            const buf = new Uint8Array(await arq.arrayBuffer());
+            let bin = ""; for (let k = 0; k < buf.length; k += 0x8000) bin += String.fromCharCode(...buf.subarray(k, k + 0x8000));
+            const j = await graph(`act_${p.conta}/adimages`, { bytes: btoa(bin), name: a.imagem_path.split("/").pop() }, "POST");
+            const img: any = Object.values(j?.images ?? {})[0];
+            if (!img?.hash) throw new Falha(502, "A Meta não devolveu a imagem");
+            hash = String(img.hash);
+          }
+          anuncios[i] = { ...a, image_hash: hash };
+          const cri = await graph(`act_${p.conta}/adcreatives`, { name: `[EVAH] ${p.nome} · ${i + 1}`, object_story_spec: JSON.stringify({
+            page_id: pubCfg.pagina, instagram_user_id: pubCfg.instagram,
+            link_data: { message: a.texto, name: a.titulo, image_hash: hash, link: "https://api.whatsapp.com/send",
+              call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } } } }) }, "POST");
+          const ad = await graph(`act_${p.conta}/ads`, { name: `[EVAH] ${p.nome} · ${i + 1}`, adset_id: conj.id, status: "ACTIVE", creative: JSON.stringify({ creative_id: cri.id }) }, "POST");
+          meta.ads.push({ ad_id: ad.id, creative_id: cri.id });
+        }
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (meta.campaign_id) { try { await graph(meta.campaign_id, { status: "DELETED" }, "POST"); } catch (x) { console.error("desfazer", String(x)); } }
+        await sql`update agencia.propostas set status = 'erro', erro = ${msg}, anuncios = ${sql.json(anuncios)}, meta = ${sql.json(meta)}, atualizado_em = now() where id = ${p.id}`;
+        await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_nome, status, motivo, pedido_por, usuario_id, depois)
+          values (${sc}, ${p.conta}, 'criar_campanha', 'campanha', ${p.nome}, 'erro', ${msg}, 'agencia', ${eu}, ${sql.json(meta)})`;
+        throw new Falha(502, msg);
+      }
+      await sql`update agencia.propostas set status = 'publicada', meta = ${sql.json(meta)}, anuncios = ${sql.json(anuncios)}, atualizado_em = now() where id = ${p.id}`;
+      await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_id, alvo_nome, status, executado_em, motivo, pedido_por, usuario_id, depois)
+        values (${sc}, ${p.conta}, 'criar_campanha', 'campanha', ${meta.campaign_id}, ${p.nome}, 'executada', now(), 'Criada pausada pela Evah Agência; ativa só com outro clique',
+          'agencia', ${eu}, ${sql.json({ ...meta, orcamento_diario: Number(p.orcamento_diario) })})`;
+      return reply(200, { proposta: await comImagens(await proposta(p.id)) });
+    }
+
+    if (acao === "proposta_ativar") {
+      const p = await proposta(b.id);
+      if (!["publicada", "pausada"].includes(p.status) || !p.meta?.campaign_id) throw new Falha(400, "Aprove a campanha antes de ativar");
+      const s = await situacaoConta(p.conta);
+      const [c] = await sql`select agencia.checar_acao(${sc}, ${p.conta}, 'ativar', ${s.orcamento_diario}, ${Number(p.orcamento_diario)}) as r`;
+      if (!c.r?.ok) {
+        await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_id, alvo_nome, status, motivo, pedido_por, usuario_id, delta_diario)
+          values (${sc}, ${p.conta}, 'ativar', 'campanha', ${p.meta.campaign_id}, ${p.nome}, 'bloqueada', ${c.r?.motivo ?? "Trava"}, 'agencia', ${eu}, ${Number(p.orcamento_diario)})`;
+        throw new Falha(400, c.r?.motivo ?? "Barrado pela trava");
+      }
+      const r = await graph(p.meta.campaign_id, { status: "ACTIVE" }, "POST");
+      await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_id, alvo_nome, status, executado_em, pedido_por, usuario_id, delta_diario, antes, depois, resposta_meta)
+        values (${sc}, ${p.conta}, 'ativar', 'campanha', ${p.meta.campaign_id}, ${p.nome}, 'executada', now(), 'agencia', ${eu}, ${Number(p.orcamento_diario)},
+          ${sql.json({ status: "PAUSED", orcamento_ativo: s.orcamento_diario })}, ${sql.json({ status: "ACTIVE", orcamento_ativo: c.r.orcamento_novo })}, ${sql.json(r)})`;
+      await sql`update agencia.propostas set status = 'ativa', ativado_por = ${eu}, ativado_em = now(), atualizado_em = now() where id = ${p.id}`;
+      return reply(200, { proposta: await comImagens(await proposta(p.id)) });
+    }
+
+    if (acao === "proposta_pausar") {
+      const p = await proposta(b.id);
+      if (p.status !== "ativa" || !p.meta?.campaign_id) throw new Falha(400, "Essa campanha não está ativa");
+      const r = await graph(p.meta.campaign_id, { status: "PAUSED" }, "POST");
+      await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_id, alvo_nome, status, executado_em, pedido_por, usuario_id, antes, depois, resposta_meta)
+        values (${sc}, ${p.conta}, 'pausar', 'campanha', ${p.meta.campaign_id}, ${p.nome}, 'executada', now(), 'agencia', ${eu},
+          ${sql.json({ status: "ACTIVE" })}, ${sql.json({ status: "PAUSED" })}, ${sql.json(r)})`;
+      await sql`update agencia.propostas set status = 'pausada', atualizado_em = now() where id = ${p.id}`;
+      return reply(200, { proposta: await comImagens(await proposta(p.id)) });
+    }
+
+    throw new Falha(400, "Ação inválida");
+  } catch (e) {
+    if (e instanceof Falha) return reply(e.status, { erro: e.message });
+    console.warn(JSON.stringify({ erro: String((e as Error)?.message ?? e).slice(0, 300) }));
+    return reply(500, { erro: "Falha inesperada" });
+  }
+});
