@@ -4,7 +4,7 @@
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from playwright.sync_api import sync_playwright
-from simulador_estudio import Estudio, MetaSim, SB, H
+from simulador_estudio import Estudio, MetaSim, ChatSim, SB, H
 
 ROOT = sys.argv[1]
 FOTOS_DIR = sys.argv[2] if len(sys.argv) > 2 else None
@@ -20,6 +20,7 @@ except Exception:
     FOTOS = [PNG, PNG, PNG]
 
 MS = MetaSim()
+CS = ChatSim()
 def montar(b, est, largura=1280, altura=900):
     ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
     pg = ctx.new_page(); erros = []
@@ -32,6 +33,7 @@ def montar(b, est, largura=1280, altura=900):
         if '/storage/v1/object/sign/' in u: return est.arquivo(route)
         if '/functions/v1/agencia-estudio' in u: return est.handle(route)
         if '/functions/v1/agencia-meta' in u: return MS.handle(route)
+        if '/functions/v1/agencia-chat' in u: return CS.handle(route)
         if '/auth/v1/token' in u:
             return route.fulfill(status=200, headers=H, body=json.dumps({'access_token': 'TOK', 'refresh_token': 'R', 'expires_in': 3600}))
         if '/functions/v1/agencia-conta' in u:
@@ -41,6 +43,12 @@ def montar(b, est, largura=1280, altura=900):
     pg.route(SB + '/**', sb)
     def ia(route):
         b = json.loads(route.request.post_data or '{}')
+        if '/api/research' in route.request.url:
+            return route.fulfill(status=200, headers={'Content-Type': 'application/json'}, body=json.dumps({'text': 'Pesquisa: mulheres 40+ têm medo de exagero.'}))
+        if b.get('action') == 'plan':
+            plano = {'name': 'Lábios naturais 40+', 'objective': 'Conversas no WhatsApp', 'audience': 'Mulheres 40+', 'concept': 'Natural', 'offer': 'Avaliação sem custo', 'period': 'Dezembro', 'questions': [],
+                     'channels': [{'channel': c, 'approach': 'x', 'formats': ['Feed'], 'kpi': 'conversas'} for c in b['brief']['channels']], 'tasks': []}
+            return route.fulfill(status=200, headers={'Content-Type': 'application/json'}, body=json.dumps({'result': plano, 'id': 'x'}))
         res = {'lead': 'Oi! Tudo bem? Chegou novidade aqui na clínica: preenchimento labial natural, pensado para quem tem 40+. Quer agendar uma avaliação sem compromisso?',
                'casa': 'Oi, querida! Você que já é da casa vai amar: preenchimento labial com resultado natural. Separei um horário de avaliação para você esta semana, quer?'} if b.get('action') == 'mensagens' else {}
         if b.get('action') == 'design':
@@ -168,6 +176,27 @@ with sync_playwright() as p:
         assert 'bem acima da média' in pg.inner_text('#metaView') and 'No ar' in pg.inner_text('#metaView')
         foto(pg, '11-numeros-meta')
         resultados.append(('Meta: propor com peças aprovadas, aprovar (pausada), ativar; números com avisos', erros[:]))
+
+        # Fale com a Evah: conversa → cartão → Confirmar cria a campanha e prepara a estratégia
+        pg.click('#metaView button:has-text("Voltar")'); pg.wait_for_selector('#homeView:not([hidden])')
+        n0 = len(est.campanhas)
+        pg.click('#evahChatBt'); pg.wait_for_selector('#evahChat:not([hidden]) .ec-evah')
+        pg.fill('#ecTexto', 'Quero uma campanha de preenchimento labial para mulheres 40+, só Indaiatuba'); pg.press('#ecTexto', 'Enter')
+        pg.wait_for_selector('#ecMsgs .ec-evah:has-text("condição especial")')
+        pg.fill('#ecTexto', 'Sim, avaliação sem custo em dezembro'); pg.press('#ecTexto', 'Enter')
+        pg.wait_for_selector('#ecMsgs .ec-card button:has-text("Confirmar")'); pg.wait_for_timeout(300)
+        foto(pg, '12-chat-cartao')
+        pg.click('#ecMsgs .ec-card button:has-text("Confirmar")')
+        pg.wait_for_selector('#ecMsgs button:has-text("Me explica a estratégia")', timeout=20000)
+        assert len(est.campanhas) == n0 + 1, (n0, len(est.campanhas))
+        assert pg.evaluate("current.plan && current.plan.name") == 'Lábios naturais 40+'
+        assert pg.evaluate("current.brief.channels") == ['Instagram', 'WhatsApp'] and 'dezembro' in pg.evaluate("current.brief.facts")
+        assert not pg.locator('#proposal').is_hidden()
+        assert any(c[0] == 'evento' for c in CS.chamadas)
+        pg.click('#ecMsgs button:has-text("Me explica a estratégia")'); pg.wait_for_selector('#ecMsgs .ec-evah:has-text("Quer aprovar")')
+        foto(pg, '13-chat-estrategia')
+        pg.click('#ecFechar')
+        resultados.append(('Fale com a Evah: pergunta o que falta, cartão de confirmação, cria a campanha e prepara a estratégia', erros[:]))
 
         # Celular
         ctx2, pm, erros2 = montar(b, est, 390, 844)
