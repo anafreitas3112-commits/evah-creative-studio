@@ -4,7 +4,7 @@
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from playwright.sync_api import sync_playwright
-from simulador_estudio import Estudio, SB, H
+from simulador_estudio import Estudio, MetaSim, SB, H
 
 ROOT = sys.argv[1]
 FOTOS_DIR = sys.argv[2] if len(sys.argv) > 2 else None
@@ -19,6 +19,7 @@ try:
 except Exception:
     FOTOS = [PNG, PNG, PNG]
 
+MS = MetaSim()
 def montar(b, est, largura=1280, altura=900):
     ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
     pg = ctx.new_page(); erros = []
@@ -30,6 +31,7 @@ def montar(b, est, largura=1280, altura=900):
             return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
         if '/storage/v1/object/sign/' in u: return est.arquivo(route)
         if '/functions/v1/agencia-estudio' in u: return est.handle(route)
+        if '/functions/v1/agencia-meta' in u: return MS.handle(route)
         if '/auth/v1/token' in u:
             return route.fulfill(status=200, headers=H, body=json.dumps({'access_token': 'TOK', 'refresh_token': 'R', 'expires_in': 3600}))
         if '/functions/v1/agencia-conta' in u:
@@ -132,6 +134,27 @@ with sync_playwright() as p:
         pg.click('#biblioAbas button:has-text("Todos")'); pg.wait_for_timeout(600)
         foto(pg, '5-biblioteca')
         resultados.append(('Biblioteca: liberar para a equipe com arte PNG e duas mensagens; status da equipe', erros[:]))
+
+        # Campanhas na Meta: propor com as peças aprovadas, aprovar (cria pausada), ativar; números da Meta
+        pg.click('#biblioVoltar'); pg.wait_for_selector('#homeView:not([hidden])')
+        pg.click('#campaignList article.camp:has-text("Gordura localizada 40+") button:has-text("Abrir")'); pg.wait_for_selector('#results:not([hidden])')
+        pg.click('#stageNav button:has-text("Publicar na Meta")'); pg.wait_for_selector('#mediaStage:not([hidden]) .meta-peca')
+        assert pg.locator('#stageNav button').count() == 4
+        pg.wait_for_selector('#mediaStage .aviso:not([hidden])'); pg.wait_for_timeout(500)
+        foto(pg, '9-publicar-meta')
+        pg.fill('#mediaStage input[type=number] >> nth=0', '25')
+        pg.click('#mediaStage button:has-text("Propor esta campanha")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Para aprovar")')
+        nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
+        assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] and nova['campanha_id'], nova
+        pg.click('#mediaStage article.camp button:has-text("Aprovar (cria pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
+        pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
+        assert MS.propostas[0]['status'] == 'ativa'
+        foto(pg, '10-proposta-no-ar')
+        pg.click('#backHome'); pg.wait_for_selector('#homeView:not([hidden])')
+        pg.click('#homeView button:has-text("Meta")'); pg.wait_for_selector('#metaView table.meta-tab'); pg.wait_for_timeout(600)
+        assert 'bem acima da média' in pg.inner_text('#metaView') and 'No ar' in pg.inner_text('#metaView')
+        foto(pg, '11-numeros-meta')
+        resultados.append(('Meta: propor com peças aprovadas, aprovar (pausada), ativar; números com avisos', erros[:]))
 
         # Celular
         ctx2, pm, erros2 = montar(b, est, 390, 844)

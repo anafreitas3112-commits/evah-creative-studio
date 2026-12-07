@@ -210,7 +210,7 @@ def _(b):
     pg.wait_for_function("document.getElementById('library').options.length>0")
     n0 = pg.evaluate("document.getElementById('library').options.length")
     pg.click('#new'); pg.wait_for_timeout(500)
-    for nome in ['1. Briefing', '2. Estratégia', '3. Criativos', '4. Mídia Meta', '5. Conexão Meta']:
+    for nome in ['1. Briefing', '2. Estratégia', '3. Criativos', '4. Publicar na Meta']:
         pg.click(f'#stageNav button:has-text("{nome}")'); pg.wait_for_timeout(150)
     pg.click('#backHome'); pg.wait_for_timeout(300)
     n1 = pg.evaluate("document.getElementById('library').options.length")
@@ -222,7 +222,9 @@ def _(b):
     m = Mock(); m.meta_status = 403; ctx, pg, erros = nova_pagina(b, m, sessao_valida())
     pg.goto(BASE + '/'); pg.wait_for_selector('#evahConta')
     pg.click('#new'); pg.wait_for_timeout(300)
-    pg.click('#stageNav button:has-text("5. Conexão Meta")')
+    pg.click('#backHome'); pg.wait_for_timeout(300)
+    pg.click('#homeView button:has-text("Meta")'); pg.wait_for_selector('#metaView:not([hidden])')
+    pg.click('#metaView details.mais summary')
     pg.click('#metaStage button:has-text("Testar conexão real")')
     pg.wait_for_selector('#metaStage >> text=Sem permissão')
     assert pg.locator('#metaStage button:has-text("Testar conexão real")').is_enabled()

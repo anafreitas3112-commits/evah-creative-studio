@@ -150,3 +150,41 @@ class Estudio:
             return ok({'ativo': True, 'total': 9, 'postaram': ['Ana', 'Lucy', 'Bia', 'Carla', 'Duda', 'Gabi'], 'faltam': ['Júlia', 'Priscila', 'Letícia'],
                        'sugerido': next((x['titulo'] for x in eq.values() if x['ativo'] and x['tipo'] == 'status'), None)})
         return falha(400, 'Ação inválida')
+
+
+class MetaSim:
+    """Simula a função agencia-meta (campanhas na Meta da Agência): mesmas regras de status e travas, sem falar com a Meta."""
+    def __init__(self):
+        self.propostas, self.chamadas, self.teto = [], [], 50
+
+    def handle(self, route):
+        r = route.request
+        if r.method == 'OPTIONS':
+            return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
+        b = json.loads(r.post_data or '{}'); a = b.get('acao'); self.chamadas.append((a, b))
+        ok = lambda c: route.fulfill(status=200, headers=H, body=json.dumps(c))
+        falha = lambda m: route.fulfill(status=400, headers=H, body=json.dumps({'erro': m}))
+        if a == 'situacao':
+            return ok({'conta': '425016453817246', 'teto_diario': self.teto, 'teto_mensal': 1500, 'max_mudancas_dia': 10, 'parado': False,
+                       'gasto': {'hoje': 12.5, 'mes': 310.4}, 'ao_vivo': {'campanhas': [{'id': '1', 'nome': 'X', 'diario': 20}], 'orcamento_diario': 20}, 'publica': True})
+        if a == 'numeros':
+            return ok({'de': b['de'], 'ate': b['ate'], 'atualizado_em': '2026-12-07T13:20:00Z', 'total': {'gasto': 520.3, 'conversas': 61, 'cliques': 900, 'impressoes': 80000, 'custo_conversa': 8.53},
+                       'campanhas': [{'campanha_id': '1', 'campanha': 'Gordura localizada 40+', 'conta': '1760944381278441', 'gasto': 300.1, 'impressoes': 50000, 'cliques': 700, 'conversas': 45, 'ativa': True, 'custo_conversa': 6.67, 'ctr': 0.014, 'avisos': ['custo por conversa abaixo da média: candidata a receber mais verba']},
+                                     {'campanha_id': '2', 'campanha': 'Capilar masculino', 'conta': '425016453817246', 'gasto': 220.2, 'impressoes': 30000, 'cliques': 80, 'conversas': 16, 'ativa': True, 'custo_conversa': 13.76, 'ctr': 0.0027, 'avisos': ['custo por conversa R$ 13,76, bem acima da média (R$ 8,53)', 'poucos cliques para tanta gente vendo: vale trocar o criativo']}]})
+        if a == 'propostas':
+            return ok({'propostas': self.propostas, 'teto_diario': self.teto, 'parado': False, 'publica': True})
+        if a == 'proposta_nova':
+            if b.get('orcamento_diario', 0) > self.teto: return falha('A verba passa do teto diário')
+            if not b.get('anuncios'): return falha('Escolha pelo menos uma peça aprovada')
+            for x in b['anuncios']:
+                assert base64.b64decode(x['png_base64'])[:4] == b'\x89PNG'
+            p = {'id': str(uuid.uuid4()), 'status': 'aguardando', 'nome': b['nome'], 'orcamento_diario': b['orcamento_diario'], 'criado_por': 'agencia',
+                 'publico': {'genero': b['genero'], 'idade_min': b['idade_min'], 'idade_max': b['idade_max']}, 'justificativa': 'Peças da campanha da Evah Agência ' + b.get('campanha_id', ''),
+                 'anuncios': [{'titulo': x['titulo'], 'texto': x['texto'], 'imagem_url': 'data:image/png;base64,' + x['png_base64']} for x in b['anuncios']]}
+            self.propostas.insert(0, p); return ok({'proposta': p})
+        p = next((x for x in self.propostas if x['id'] == b.get('id')), None)
+        if not p: return falha('Proposta não encontrada')
+        prox = {'proposta_aprovar': ('aguardando', 'publicada'), 'proposta_ativar': ('publicada', 'ativa'), 'proposta_pausar': ('ativa', 'pausada'), 'proposta_recusar': ('aguardando', 'recusada')}.get(a)
+        if not prox: return falha('Ação inválida')
+        if p['status'] != prox[0] and not (a == 'proposta_ativar' and p['status'] == 'pausada'): return falha('Status errado')
+        p['status'] = prox[1]; return ok({'proposta': p})

@@ -13,8 +13,8 @@
   function conta() { return window.evahAuth && evahAuth.conta(); }
   function unidade() { var c = conta(); return c && c.unidade; }
 
-  async function chamar(acao, dados) {
-    var r = await fetch(BASE + "/functions/v1/agencia-estudio", {
+  async function chamar(acao, dados, funcao) {
+    var r = await fetch(BASE + "/functions/v1/" + (funcao || "agencia-estudio"), {
       method: "POST",
       headers: { apikey: KEY, Authorization: "Bearer " + (await evahAuth.token()), "Content-Type": "application/json" },
       body: JSON.stringify(Object.assign({ acao: acao, unidade: unidade() }, dados || {})),
@@ -230,6 +230,8 @@
     equipeLiberar: function (dados) { return chamar("equipe_liberar", dados); },
     equipeRetirar: function (id) { return chamar("equipe_retirar", { id: id }); },
     equipeStatus: function () { return chamar("equipe_status"); },
+    // Campanhas na Meta (07/12/2026): propor, aprovar (cria pausada), ativar dentro das travas, pausar; números por campanha.
+    meta: function (acao, dados) { return chamar(acao, dados, "agencia-meta"); },
     enviarAntigas: enviarAntigas,
   };
 })();
