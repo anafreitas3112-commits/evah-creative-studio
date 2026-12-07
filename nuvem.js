@@ -172,7 +172,7 @@
     try { lst = await pendentes(); } catch (e) { return; }
     var antigo = document.getElementById("evahEnvio"); if (antigo) antigo.remove();
     if (!lst.length) return;
-    var alvo = document.getElementById("library"); if (!alvo) return;
+    var alvo = document.getElementById("pendencias") || document.getElementById("library"); if (!alvo) return;
     var box = document.createElement("div"); box.id = "evahEnvio";
     box.style.cssText = "border:1px dashed #173b34;border-radius:10px;padding:12px;margin:10px 0;background:#f3f7f4";
     var p = document.createElement("p"); p.style.margin = "0 0 8px";
@@ -225,6 +225,11 @@
     aprendizado: function () { return chamar("aprendizado").then(function (j) { return j.regras || []; }); },
     salvarAprendizado: function (regras, origem, detalhe) { return chamar("aprendizado_salvar", { regras: regras, origem: origem, detalhe: detalhe }).then(function (j) { return j.regras || []; }); },
     biblioteca: function () { return chamar("biblioteca").then(function (j) { return j.itens || []; }); },
+    // Biblioteca da equipe (07/12/2026): peças liberadas para cada pessoa usar no próprio WhatsApp (app Evah Atendimento).
+    equipeItens: function () { return chamar("equipe_itens").then(function (j) { return j.itens || []; }); },
+    equipeLiberar: function (dados) { return chamar("equipe_liberar", dados); },
+    equipeRetirar: function (id) { return chamar("equipe_retirar", { id: id }); },
+    equipeStatus: function () { return chamar("equipe_status"); },
     enviarAntigas: enviarAntigas,
   };
 })();

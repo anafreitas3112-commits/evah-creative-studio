@@ -13,6 +13,8 @@
 //   registrar_uso {...} -> uma linha em uso_ia (chamado pelas APIs de IA)
 //   aprendizado     -> regras que a unidade aprendeu com o auditor (entram em toda criação, ajuste e revisão)
 //   aprendizado_salvar {regras, origem, detalhe?} -> grava a lista nova de regras (guarda o histórico)
+//   equipe_itens / equipe_liberar {criativo_id, tipo, texto_lead, texto_casa, png_base64} / equipe_retirar {id} / equipe_status
+//                   -> Biblioteca da equipe: peças liberadas para cada pessoa usar no próprio WhatsApp (app Evah Atendimento)
 //   biblioteca      -> todos os conteúdos (criativos) das campanhas não arquivadas da unidade, com link da foto (Biblioteca)
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -113,6 +115,63 @@ Deno.serve(async (req) => {
         photo: r.foto ? mapa[r.foto] ?? null : null, brand: r.marca, approved: r.aprovado, conceptNumber: r.conceito_numero ?? undefined,
         updated: Number(r.atualizado),
       })) });
+    }
+
+    // Biblioteca da equipe (07/12/2026): a gestão libera a peça aprovada (arte pronta em PNG + mensagem para lead novo e para
+    // clientes da casa) e cada pessoa usa no próprio WhatsApp pelo app Evah Atendimento. Nada é postado sozinho.
+    if (acao === "equipe_itens") {
+      const rows = await sql`
+        select e.*, (select count(distinct u.usuario_id)::int from agencia_estudio.equipe_uso u where u.conteudo_id = e.id) as usado_por
+        from agencia_estudio.equipe_conteudos e where e.unidade = ${unidade} and e.ativo order by e.liberado_em desc limit 200`;
+      const mapa = await links(rows.map((r) => r.imagem_path));
+      return reply(200, { itens: rows.map((r) => ({ id: r.id, criativo_id: r.criativo_id, campanha_id: r.campanha_id, campanha: r.campanha,
+        tipo: r.tipo, canal: r.canal, titulo: r.titulo, imagem: r.imagem_path ? mapa[r.imagem_path] ?? null : null,
+        texto_lead: r.texto_lead, texto_casa: r.texto_casa, usado_por: r.usado_por, liberado_em: r.liberado_em })) });
+    }
+    if (acao === "equipe_liberar") {
+      if (typeof b.criativo_id !== "string" || !UUID.test(b.criativo_id)) throw new Falha(400, "Peça inválida");
+      const tipo = ["status", "clientes", "resposta"].includes(b.tipo) ? b.tipo : null;
+      if (!tipo) throw new Falha(400, "Escolha para que a equipe vai usar");
+      const [cr] = await sql`select cr.id, cr.campanha_id, cr.canal, cr.titulo, cr.aprovado, coalesce(c.nome, left(c.pedido, 80)) as campanha
+        from agencia_estudio.criativos cr join agencia_estudio.campanhas c on c.id = cr.campanha_id where cr.id = ${b.criativo_id} and cr.unidade = ${unidade}`;
+      if (!cr) throw new Falha(404, "Peça não encontrada nesta unidade.");
+      if (!cr.aprovado) throw new Falha(400, "Aprove a peça antes de liberar para a equipe.");
+      const lead = txt(b.texto_lead, 3000).trim(), casa = txt(b.texto_casa, 3000).trim();
+      if (!lead && !casa) throw new Falha(400, "Escreva a mensagem que vai junto");
+      let caminho: string | null = null;
+      if (typeof b.png_base64 === "string" && b.png_base64) {
+        if (b.png_base64.length > 11_000_000) throw new Falha(400, "Imagem grande demais.");
+        const bytes = Uint8Array.from(atob(b.png_base64), (c) => c.charCodeAt(0));
+        caminho = `${unidade}/equipe/${crypto.randomUUID()}.png`;
+        const { error } = await arquivos().upload(caminho, bytes, { contentType: "image/png", upsert: false });
+        if (error) throw new Falha(500, "Não foi possível guardar a arte.");
+      }
+      const [r] = await sql`insert into agencia_estudio.equipe_conteudos (unidade, criativo_id, campanha_id, campanha, tipo, canal, titulo, imagem_path, texto_lead, texto_casa, liberado_por)
+        values (${unidade}, ${cr.id}, ${cr.campanha_id}, ${cr.campanha}, ${tipo}, ${cr.canal}, ${txt(b.titulo, 200) || cr.titulo}, ${caminho}, ${lead || null}, ${casa || null}, ${eu.user_id})
+        on conflict (unidade, criativo_id) do update set tipo = excluded.tipo, titulo = excluded.titulo,
+          imagem_path = coalesce(excluded.imagem_path, agencia_estudio.equipe_conteudos.imagem_path),
+          texto_lead = excluded.texto_lead, texto_casa = excluded.texto_casa, ativo = true, atualizado_em = now(), liberado_por = excluded.liberado_por
+        returning id`;
+      return reply(200, { id: r.id });
+    }
+    if (acao === "equipe_retirar") {
+      if (typeof b.id !== "string" || !UUID.test(b.id)) throw new Falha(400, "Conteúdo inválido");
+      await sql`update agencia_estudio.equipe_conteudos set ativo = false, atualizado_em = now() where id = ${b.id} and unidade = ${unidade}`;
+      return reply(200, { ok: true });
+    }
+    if (acao === "equipe_status") {
+      // Quem da equipe (app Evah Atendimento da unidade) já postou um conteúdo de status hoje.
+      if (!/^[a-z_]{3,30}$/.test(unidade)) throw new Falha(400, "Unidade inválida");
+      const [tem] = await sql`select to_regclass(${unidade + ".atd_usuarios"}) is not null as t`;
+      if (!tem.t) return reply(200, { ativo: false });
+      const equipe = await sql.unsafe(`select id, nome from ${unidade}.atd_usuarios where ativo order by nome`);
+      const hoje = await sql`select distinct u.usuario_id from agencia_estudio.equipe_uso u join agencia_estudio.equipe_conteudos e on e.id = u.conteudo_id
+        where u.unidade = ${unidade} and e.tipo = 'status' and u.acao in ('postei', 'enviou')
+          and (u.em at time zone 'America/Sao_Paulo')::date = (now() at time zone 'America/Sao_Paulo')::date`;
+      const feitos = new Set(hoje.map((r) => String(r.usuario_id)));
+      const [sug] = await sql`select titulo from agencia_estudio.equipe_conteudos where unidade = ${unidade} and ativo and tipo = 'status' order by liberado_em desc limit 1`;
+      return reply(200, { ativo: true, total: equipe.length, postaram: equipe.filter((p: any) => feitos.has(String(p.id))).map((p: any) => p.nome),
+        faltam: equipe.filter((p: any) => !feitos.has(String(p.id))).map((p: any) => p.nome), sugerido: sug?.titulo ?? null });
     }
 
     // Aprendizado do auditor (07/12/2026): o que a revisão apontou vira regra para as próximas peças da unidade.
