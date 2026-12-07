@@ -203,6 +203,15 @@ with sync_playwright() as p:
         pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
         assert MS.propostas[0]['status'] == 'ativa'
         foto(pg, '10-proposta-no-ar')
+        # Feed e stories gerados soltos viram UM anúncio (par automático) e o par pode ser trocado
+        par = pg.evaluate("""(async()=>{const base=current.items.find(v=>v.photo&&v.format==='Feed');
+          const f={...structuredClone(base),id:crypto.randomUUID(),format:'Feed',channel:'Instagram',approved:true,conceptId:undefined,headline:'Feed solto'};f.layout={...f.layout,headline:'Feed solto'};
+          const st={...structuredClone(base),id:crypto.randomUUID(),format:'Stories',channel:'Instagram',approved:true,conceptId:undefined,headline:'Stories solto'};st.layout={...st.layout,headline:'Stories solto'};
+          current.items.push(f,st);stageView('media');await new Promise(r=>setTimeout(r,400));
+          return {mesmo:!!f.conceptId&&f.conceptId===st.conceptId}})()""")
+        assert par['mesmo'], par
+        assert pg.locator('#mediaStage select:has(option:has-text("Nenhuma (a Meta recorta a do feed)"))').count() >= 1
+        pg.evaluate("current.items=current.items.filter(v=>!['Feed solto','Stories solto'].includes(v.headline));stageView('media')")
         # Usar minha foto ou arte: arte pronta 4:5 vira Feed sem ajuste e Stories encaixado; foto vira arte criada pela Evah
         import tempfile
         from PIL import Image as _I
