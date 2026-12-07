@@ -189,6 +189,20 @@ caso("ajuste (design) que devolve 'bold' no título mantém o título anterior",
   const r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "design", adjust: "título maior", layout: { ...layoutRuim, headline: "Título que estava", subheadline: "Sub", cta: "Quero minha avaliação" } } });
   return r.code === 200 && r.body.result.headline === "Título que estava" && r.body.result.cta === "Quero minha avaliação";
 });
+caso("layout quebrado da Claude (texto no lugar do objeto, campos soltos) é remontado", async () => {
+  claudeFora = false;
+  claudeSaida = { headline: "Contorno e viço para os seus lábios", subheadline: "Hidrata com delicadeza", cta: "Quero minha avaliação", copy: "Legenda", visual: "foto", format: "Feed", channel: "Instagram", notes: "",
+    layout: "<parameter name=\"style\">editorial", background: "#F6EFEA", foreground: "#3B2A2A", accent: "#9C4A5E", headlineScale: 1.3, textBox: "band" };
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "creative", channel: "Instagram", format: "Feed", brief: { request: "x" } } });
+  const L = r.body.result && r.body.result.layout;
+  return r.code === 200 && L && L.style === "editorial" && L.headline === "Contorno e viço para os seus lábios" && L.background === "#F6EFEA";
+});
+caso("revisão de português vai para a Claude e devolve os quatro textos", async () => {
+  claudeFora = false; pedidosClaude = [];
+  claudeSaida = { titulo: "Lábios com viço", complemento: "Avaliação", botao: "Quero minha avaliação", legenda: "Rejuvenescer com naturalidade.", erros: ["rejuvenecer → rejuvenescer"] };
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "revisao_texto", titulo: "Lábios com viço", complemento: "Avaliação", botao: "Quero minha avaliação", legenda: "Rejuvenecer com naturalidade." } });
+  return r.code === 200 && r.body.result.legenda === "Rejuvenescer com naturalidade." && r.body.result.erros.length === 1 && pedidosClaude[0].acao === "revisao_texto";
+});
 caso("conferência da foto (foto_texto) vai para a Claude", async () => {
   claudeFora = false; pedidosClaude = []; claudeSaida = { tem_texto: true, onde: "logotipo embaixo" };
   const foto = "data:image/jpeg;base64," + "A".repeat(200);

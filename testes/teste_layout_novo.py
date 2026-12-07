@@ -132,7 +132,7 @@ with sync_playwright() as p:
         pg.click('dialog.peca-dlg .ajuste button:has-text("Outra foto")')
         CHAMADAS_IA.clear(); pg.click('dialog.peca-dlg .ajuste button:has-text("Pedir ajuste")')
         pg.wait_for_function("document.querySelector('#status').textContent.includes('Ajuste salvo')")
-        assert CHAMADAS_IA[:2] == ['design', 'image'] and set(CHAMADAS_IA[2:]) <= {'foto_texto'}, CHAMADAS_IA
+        assert CHAMADAS_IA[:2] == ['design', 'image'] and set(CHAMADAS_IA[2:]) <= {'foto_texto', 'revisao_texto'}, CHAMADAS_IA
         assert 'Arte:' in pg.inner_text('#status') and 'Foto nova' in pg.inner_text('#status'), pg.inner_text('#status')
         # Regra fixa 1: foto com texto/logotipo dentro é refeita sozinha uma vez
         CHAMADAS_IA.clear(); FOTO_COM_TEXTO[:] = [True]

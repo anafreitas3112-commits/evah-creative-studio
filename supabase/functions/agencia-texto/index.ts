@@ -1,6 +1,6 @@
 // agencia-texto (07/12/2026, Ana): motor de texto da Evah Agência com Claude Sonnet (a mesma IA da Evah Diretora).
 // A API da Agência (Vercel) chama esta função com o login da pessoa para criar e ajustar peças, revisar a arte e conferir a foto.
-// Resposta sempre estruturada (ferramenta "responder" com o esquema pedido). Se esta função falhar, a Agência volta ao modelo anterior.
+// Resposta estruturada pela ferramenta "responder" (este modelo não aceita forçar a ferramenta: vai em auto + instrução; se vier texto, lê o JSON). Se esta função falhar, a Agência volta ao modelo anterior.
 // POST {unidade, acao, instrucoes, entrada, esquema, imagem?(data URL), max_tokens?}  → {resultado, uso, custo_usd}
 // Limite de gasto: US$ 15 por unidade a cada 24 horas (agencia_estudio.ia_texto_uso).
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
@@ -12,7 +12,7 @@ const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const reply = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json", "Cache-Control": "no-store" } });
 class Falha extends Error { constructor(public status: number, msg: string) { super(msg); } }
 const SONNET = "claude-sonnet-5-5", PRECO = { e: 2, s: 10 }, LIMITE_DIA_USD = 15;
-const ACOES = new Set(["creative", "design", "audit", "foto_texto", "lessons", "mensagens", "anuncios_meta", "teste"]);
+const ACOES = new Set(["creative", "design", "audit", "foto_texto", "revisao_texto", "lessons", "mensagens", "anuncios_meta", "teste"]);
 const chave = () => Deno.env.get("evah_marketing_api_key_claude") || Deno.env.get("evah_consultora_api_key_claud") || "";
 const custoDe = (u: any) => ((u?.input_tokens ?? 0) * PRECO.e + (u?.output_tokens ?? 0) * PRECO.s) / 1e6;
 
@@ -54,10 +54,11 @@ Deno.serve(async (req) => {
     for (let t = 0; t < 3; t++) {
       const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST",
         headers: { "x-api-key": k, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: SONNET, max_tokens: Math.min(Number(b.max_tokens) || 3000, 6000), system: b.instrucoes,
+        body: JSON.stringify({ model: SONNET, max_tokens: Math.min(Number(b.max_tokens) || 3000, 6000),
+          system: b.instrucoes + "\n\nEntregue a resposta SEMPRE chamando a ferramenta responder, uma única vez, com todos os campos preenchidos. Não escreva nada fora dela.",
           messages: [{ role: "user", content }],
           tools: [{ name: "responder", description: "Entregue a resposta completa neste formato.", input_schema: b.esquema }],
-          tool_choice: { type: "tool", name: "responder" } }),
+          tool_choice: { type: "auto" } }),
         signal: AbortSignal.timeout(110000) });
       if (r.status === 429 || r.status === 529 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, 1500 * (t + 1))); continue; }
       j = await r.json().catch(() => ({}));
@@ -66,7 +67,12 @@ Deno.serve(async (req) => {
     }
     if (!j) throw new Falha(503, "IA ocupada agora");
     const uso = j.usage ?? {}, custo = custoDe(uso);
-    const ferramenta = (j.content ?? []).find((c: any) => c.type === "tool_use" && c.name === "responder");
+    let ferramenta = (j.content ?? []).find((c: any) => c.type === "tool_use" && c.name === "responder");
+    if (!ferramenta) { // sem a ferramenta: tenta ler um JSON no texto
+      const t = (j.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+      const m = t.match(/\{[\s\S]*\}/);
+      try { if (m) ferramenta = { input: JSON.parse(m[0]) }; } catch { /* segue sem */ }
+    }
     await sql`insert into agencia_estudio.ia_texto_uso (unidade, user_id, acao, modelo, tokens_entrada, tokens_saida, custo_usd, ok, erro)
       values (${unidade}, ${uid}, ${acao}, ${j.model ?? SONNET}, ${uso.input_tokens ?? 0}, ${uso.output_tokens ?? 0}, ${custo}, ${!!ferramenta}, ${ferramenta ? null : "sem resposta estruturada"})`;
     if (!ferramenta) throw new Falha(502, "Resposta incompleta");
