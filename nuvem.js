@@ -230,6 +230,9 @@
     equipeLiberar: function (dados) { return chamar("equipe_liberar", dados); },
     equipeRetirar: function (id) { return chamar("equipe_retirar", { id: id }); },
     equipeStatus: function () { return chamar("equipe_status"); },
+    // Marca da unidade (07/12/2026, opcional): logotipo e texto legal.
+    marca: function () { return chamar("marca"); },
+    salvarMarca: function (dados) { return chamar("marca_salvar", dados); },
     // Status dos celulares (07/12/2026): postar a arte no status dos números da unidade (Stevo), escolhendo os números.
     status: function (acao, dados) { return chamar("status_" + acao, dados); },
     // Campanhas na Meta (07/12/2026): propor, aprovar (cria pausada), ativar dentro das travas, pausar; números por campanha.

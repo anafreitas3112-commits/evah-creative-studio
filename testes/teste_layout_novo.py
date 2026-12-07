@@ -55,6 +55,9 @@ def montar(b, est, largura=1280, altura=900):
         CHAMADAS_IA.append(b.get('action'))
         if b.get('action') == 'image':
             res = {'photo': PNG}
+        if b.get('action') == 'creative':
+            res = {'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'copy': 'Legenda', 'visual': 'v', 'format': b.get('format'), 'channel': b.get('channel'), 'notes': '',
+                   'layout': {'style': 'overlay', 'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'background': '#ffffff', 'foreground': '#111111', 'accent': '#173b34'}}
         if b.get('action') == 'audit':
             res = {'score': 95, 'critical': ['FOTO COM TEXTO: logotipo desenhado embaixo'] if CHAMADAS_IA.count('audit') == 1 else [], 'improvements': [], 'summary': 'ok'}
         if b.get('action') == 'design':
@@ -187,6 +190,34 @@ with sync_playwright() as p:
         pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
         assert MS.propostas[0]['status'] == 'ativa'
         foto(pg, '10-proposta-no-ar')
+        # Usar minha foto ou arte: arte pronta 4:5 vira Feed sem ajuste e Stories encaixado; foto vira arte criada pela Evah
+        import tempfile
+        from PIL import Image as _I
+        arte = os.path.join(tempfile.gettempdir(), 'arte_pronta.png'); _I.new('RGB', (1080, 1350), '#c0a090').save(arte)
+        pg.click('#stageNav button:has-text("3. Criativos")'); pg.wait_for_selector('#minhaArte:not([hidden])')
+        pg.click('#minhaArte button:has-text("Enviar foto ou arte")')
+        pg.set_input_files('#minhaArte input[type=file]', arte)
+        pg.select_option('#minhaArte select >> nth=0', 'pronta'); pg.wait_for_selector('#minhaArte figcaption:has-text("no tamanho")')
+        assert '1080×1350' in pg.inner_text('#minhaArte') and pg.is_visible('#minhaArte select >> nth=1')
+        pg.fill('#minhaArte input[maxlength="60"]', 'Arte da Black'); pg.check('#minhaArte label.chk input')
+        n0 = pg.evaluate("current.items.length")
+        pg.click('#minhaArte button:has-text("Criar as peças")'); pg.wait_for_function(f"current.items.length === {n0 + 2}")
+        fm = pg.evaluate("current.items.slice(-2).map(v=>[v.format,v.layout.style,v.fotoPropria,v.conceptId])")
+        assert [x[0] for x in fm] == ['Feed', 'Stories'] and all(x[1] == 'pronta' and x[2] for x in fm) and fm[0][3] == fm[1][3], fm
+        dims = pg.evaluate("(async()=>{const o=[];for(const v of current.items.slice(-2)){const c=document.createElement('canvas');await draw(c,v);o.push([c.width,c.height])}return o})()")
+        assert dims == [[1080, 1350], [1080, 1920]], dims
+        fotoarq = os.path.join(tempfile.gettempdir(), 'foto_clinica.png'); _I.new('RGB', (1024, 1536), '#d9b49a').save(fotoarq)
+        pg.click('#minhaArte button:has-text("Enviar foto ou arte")')
+        pg.set_input_files('#minhaArte input[type=file]', fotoarq)
+        pg.select_option('#minhaArte select >> nth=0', 'foto')
+        pg.uncheck('#minhaArte .chips label:has-text("Stories") input'); pg.check('#minhaArte label.chk input')
+        CHAMADAS_IA.clear(); n0 = pg.evaluate("current.items.length")
+        pg.click('#minhaArte button:has-text("Criar as peças")'); pg.wait_for_function(f"current.items.length === {n0 + 1}")
+        assert 'image' not in CHAMADAS_IA and 'creative' in CHAMADAS_IA and 'design' in CHAMADAS_IA, CHAMADAS_IA
+        assert pg.evaluate("current.items.at(-1).fotoPropria && current.items.at(-1).format==='Feed'")
+        foto(pg, '10c-minha-arte')
+        resultados.append(('Usar minha foto ou arte: arte pronta no tamanho certo e encaixada; foto vira arte sem foto nova', erros[:]))
+        pg.click('#stageNav button:has-text("4. Publicar")'); pg.wait_for_selector('#mediaStage:not([hidden])')
         # Publicar no status dos celulares (sem Meta), escolhendo os números
         pg.click('#mediaStage button:has-text("Status dos celulares")'); pg.wait_for_selector('#mediaStage label:has-text("1272")')
         assert pg.locator('#mediaStage .meta-ideia').count() >= 1 and 'Vertical 9:16 ✓' in pg.inner_text('#mediaStage')
