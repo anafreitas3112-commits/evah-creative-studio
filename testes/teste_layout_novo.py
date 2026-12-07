@@ -4,7 +4,7 @@
 import json, os, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(__file__))
 from playwright.sync_api import sync_playwright
-from simulador_estudio import Estudio, MetaSim, ChatSim, SB, H
+from simulador_estudio import Estudio, MetaSim, ChatSim, EstrSim, SB, H
 
 ROOT = sys.argv[1]
 FOTOS_DIR = sys.argv[2] if len(sys.argv) > 2 else None
@@ -23,6 +23,7 @@ MS = MetaSim()
 CHAMADAS_IA = []
 FOTO_COM_TEXTO = []
 CS = ChatSim()
+ES = EstrSim()
 def montar(b, est, largura=1280, altura=900):
     ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
     pg = ctx.new_page(); erros = []
@@ -36,6 +37,7 @@ def montar(b, est, largura=1280, altura=900):
         if '/functions/v1/agencia-estudio' in u: return est.handle(route)
         if '/functions/v1/agencia-meta' in u: return MS.handle(route)
         if '/functions/v1/agencia-chat' in u: return CS.handle(route)
+        if '/functions/v1/agencia-estrategista' in u: return ES.handle(route)
         if '/auth/v1/token' in u:
             return route.fulfill(status=200, headers=H, body=json.dumps({'access_token': 'TOK', 'refresh_token': 'R', 'expires_in': 3600}))
         if '/functions/v1/agencia-conta' in u:
@@ -192,9 +194,12 @@ with sync_playwright() as p:
         pg.click('#mediaStage button:has-text("Escrever com a Evah")'); pg.wait_for_function("document.querySelector('#mediaStage .meta-textos textarea').value.startsWith('Aquela')")
         assert pg.input_value('#mediaStage input[type=number] >> nth=1') == '40'
         pg.fill('#mediaStage input[type=number] >> nth=0', '25'); pg.dispatch_event('#mediaStage input[type=number] >> nth=0', 'change')
+        pg.wait_for_selector('#mediaStage select option:has-text("[EVAH] Clientes da casa")', state='attached')
+        pg.select_option('#mediaStage .meta-form select >> nth=3', '120200000000001')
         pg.wait_for_timeout(300); foto(pg, '9b-publicar-pronto')
         pg.click('#mediaStage button:has-text("Criar na Meta (pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
+        assert nova['excluir'] == ['120200000000001'] and nova['incluir'] == [], (nova['incluir'], nova['excluir'])
         assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] == 'Gordura localizada tem saída' and nova['campanha_id'], nova
         assert nova.get('local') == 'cidade' and nova['anuncios'][0]['png_base64_vertical'] and nova['idade_min'] == 40 and nova['anuncios'][0]['mensagem_inicial'].startswith('Oi! Vi o anúncio da gordura'), {k: v for k, v in nova.items() if k != 'anuncios'}
         import base64 as _b, struct as _s
@@ -310,6 +315,33 @@ with sync_playwright() as p:
         foto(pg, '13-chat-estrategia')
         pg.click('#ecFechar')
         resultados.append(('Fale com a Evah: pergunta o que falta, cartão de confirmação, cria a campanha e prepara a estratégia', erros[:]))
+
+        # Estrategista (opcional): botão na inicial, resposta em segundo plano, plano por fases, fontes, criar campanha da fase, público de clientes
+        pg.click('#backHome'); pg.wait_for_selector('#homeView:not([hidden])')
+        n0 = len(est.campanhas)
+        pg.click('#homeView button:has-text("Estrategista")'); pg.wait_for_selector('#evahChat:not([hidden]) #ecAbaEstr.on')
+        pg.wait_for_selector('#ecMsgs .ec-evah:has-text("não precisa passar por aqui")')
+        pg.fill('#ecTexto', 'O emagrecimento caiu com as canetas. Pós-caneta ou sem remédio?'); pg.press('#ecTexto', 'Enter')
+        pg.wait_for_selector('#ecMsgs .ec-plano', timeout=20000); pg.wait_for_timeout(300)
+        assert 'STEP 1 trial extension' in pg.inner_text('#ecMsgs .ec-fontes') or pg.locator('#ecMsgs .ec-fontes a').count() == 1
+        assert 'A Agência faz' in pg.inner_text('#ecMsgs .ec-plano') and 'Teste A/B' in pg.inner_text('#ecMsgs .ec-plano')
+        pg.wait_for_selector('#ecMsgs .ec-card:has-text("251 contatos")')
+        foto(pg, '14-estrategista-plano')
+        pg.click('#ecMsgs .ec-card button:has-text("Criar o público na Meta")'); pg.wait_for_timeout(300)
+        assert not any(c[0] == 'publico_clientes' for c in MS.chamadas), 'criou sem confirmar privacidade'
+        pg.check('#ecMsgs .ec-card label:has-text("LGPD") input')
+        pg.click('#ecMsgs .ec-card button:has-text("Criar o público na Meta")')
+        pg.wait_for_selector('#ecMsgs .ec-sistema:has-text("Público criado")')
+        pc = [c[1] for c in MS.chamadas if c[0] == 'publico_clientes'][-1]
+        assert pc['grupo'] == 'clientes' and pc['semelhante'] is True and pc['confirmo_privacidade'] is True, pc
+        pg.click('#ecMsgs .ec-fase button:has-text("Criar esta campanha na Agência")')
+        pg.wait_for_selector('#ecMsgs button:has-text("Abrir a campanha")', timeout=20000)
+        assert len(est.campanhas) == n0 + 1 and pg.evaluate("current.brief.request").startswith('Campanha para quem usou caneta')
+        assert any(c[0] == 'evento' and 'criada na Agência' in c[1]['texto'] for c in ES.chamadas)
+        foto(pg, '15-estrategista-campanha')
+        pg.click('#ecAbaCamp'); pg.wait_for_selector('#ecMsgs .ec-evah:has-text("Quer aprovar")')
+        pg.click('#ecFechar')
+        resultados.append(('Estrategista: opcional, plano por fases com fontes, público de clientes só com confirmação, cria a campanha da fase', erros[:]))
 
         # Celular
         ctx2, pm, erros2 = montar(b, est, 390, 844)

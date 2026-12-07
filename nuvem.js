@@ -239,6 +239,8 @@
     meta: function (acao, dados) { return chamar(acao, dados, "agencia-meta"); },
     // Fale com a Evah (07/12/2026): conversa que monta o briefing; cartões de ação executados pelo app.
     chat: function (acao, dados) { return chamar(acao, dados, "agencia-chat"); },
+    // Estrategista (07/12/2026, opcional): conversa a partir da dor, com pesquisa e plano por fases; resposta em segundo plano (novas).
+    estrategista: function (acao, dados) { return chamar(acao, dados, "agencia-estrategista"); },
     enviarAntigas: enviarAntigas,
   };
 })();

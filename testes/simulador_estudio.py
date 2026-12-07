@@ -194,6 +194,14 @@ class MetaSim:
                                      {'campanha_id': '2', 'campanha': 'Capilar masculino', 'conta': '425016453817246', 'gasto': 220.2, 'impressoes': 30000, 'cliques': 80, 'conversas': 16, 'ativa': True, 'custo_conversa': 13.76, 'ctr': 0.0027, 'avisos': ['custo por conversa R$ 13,76, bem acima da média (R$ 8,53)', 'poucos cliques para tanta gente vendo: vale trocar o criativo']}]})
         if a == 'propostas':
             return ok({'propostas': self.propostas, 'teto_diario': self.teto, 'parado': False, 'publica': True})
+        if a == 'publicos':
+            return ok({'conta': '425016453817246', 'erro_meta': None, 'publicos': [{'id': '120200000000001', 'nome': '[EVAH] Clientes da casa (ativas)', 'tipo': 'CUSTOM', 'tamanho_min': 1000, 'tamanho_max': 1200, 'da_evah': True}]})
+        if a == 'publico_previa':
+            return ok({'grupo': b['grupo'], 'rotulo': 'Clientes da casa (ativas)', 'contatos': 251, 'com_email': 120})
+        if a == 'publico_clientes':
+            if b.get('confirmo_privacidade') is not True: return falha('Confirme o aviso de privacidade')
+            return ok({'publico': {'id': '120200000000002', 'nome': '[EVAH] Clientes da casa (ativas)', 'enviados': 251}, 'semelhante': {'id': '120200000000003'} if b.get('semelhante') else None,
+                       'aviso': None, 'nota': 'A Meta leva algumas horas para cruzar a lista.'})
         if a == 'proposta_nova':
             if b.get('orcamento_diario', 0) > self.teto: return falha('A verba passa do teto diário')
             if not b.get('anuncios'): return falha('Escolha pelo menos uma peça aprovada')
@@ -201,7 +209,7 @@ class MetaSim:
                 assert base64.b64decode(x['png_base64'])[:4] == b'\x89PNG'
                 if x.get('png_base64_vertical'): assert base64.b64decode(x['png_base64_vertical'])[:4] == b'\x89PNG'
             p = {'id': str(uuid.uuid4()), 'status': 'aguardando', 'nome': b['nome'], 'orcamento_diario': b['orcamento_diario'], 'criado_por': 'agencia',
-                 'publico': {'genero': b['genero'], 'idade_min': b['idade_min'], 'idade_max': b['idade_max'], 'mensagem_inicial': b.get('mensagem_inicial')}, 'justificativa': 'Peças da campanha da Evah Agência ' + b.get('campanha_id', ''),
+                 'publico': {'genero': b['genero'], 'idade_min': b['idade_min'], 'idade_max': b['idade_max'], 'mensagem_inicial': b.get('mensagem_inicial'), 'incluir': b.get('incluir', []), 'excluir': b.get('excluir', [])}, 'justificativa': 'Peças da campanha da Evah Agência ' + b.get('campanha_id', ''),
                  'anuncios': [{'titulo': x['titulo'], 'texto': x['texto'], 'imagem_url': 'data:image/png;base64,' + x['png_base64']} for x in b['anuncios']]}
             self.propostas.insert(0, p); return ok({'proposta': p})
         p = next((x for x in self.propostas if x['id'] == b.get('id')), None)
@@ -238,4 +246,38 @@ class ChatSim:
                                      'objetivo': 'Captação de leads', 'canais': ['Instagram', 'WhatsApp'], 'divulgacao': 'Orgânico e pago', 'fatos': 'Avaliação sem custo em dezembro. Público: mulheres 40+.', 'assumido': ['Canais Instagram e WhatsApp']}}])
             else: ev = novo('evah', 'A estratégia propõe conversas no WhatsApp com foco em naturalidade. Quer aprovar?')
             self.msgs.append(ev); return ok({'minha': eu, 'resposta': ev})
+        return route.fulfill(status=400, headers=H, body='{"erro":"Ação inválida"}')
+
+
+class EstrSim:
+    """Simula a função agencia-estrategista: falar responde na hora (pendente) e a resposta chega por 'novas' com plano, público e fontes."""
+    def __init__(self):
+        self.msgs, self.chamadas, self.fila = [], [], []
+
+    def handle(self, route):
+        r = route.request
+        if r.method == 'OPTIONS':
+            return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
+        b = json.loads(r.post_data or '{}'); a = b.get('acao'); self.chamadas.append((a, b))
+        ok = lambda c: route.fulfill(status=200, headers=H, body=json.dumps(c))
+        def novo(papel, texto, acoes=None, fontes=None):
+            return {'id': str(uuid.uuid4()), 'papel': papel, 'texto': texto, 'acoes': acoes, 'fontes': fontes, 'criado_em': '2026-12-07T16:%02d:00Z' % (len(self.msgs) + 1)}
+        if a == 'inicio': return ok({'msgs': self.msgs, 'nome': 'Ana'})
+        if a == 'limpar': self.msgs = []; return ok({'ok': True})
+        if a == 'evento': m = novo('sistema', b['texto']); self.msgs.append(m); return ok({'msg': m})
+        if a == 'falar':
+            eu = novo('eu', b.get('texto') or '(áudio)'); self.msgs.append(eu)
+            plano = {'titulo': 'Pós-caneta e sem remédio, em teste', 'diagnostico': 'O emagrecimento caiu com as canetas [Dado da clínica].', 'fases': [
+                {'nome': '0. Ponte com clientes da casa', 'objetivo': 'Primeiros casos', 'meta': 'Mensagens no WhatsApp', 'publico': 'Lista de clientes da casa', 'destino': 'WhatsApp',
+                 'mensagem': 'Manter o resultado', 'metrica': 'Agendamentos', 'base': '[Pesquisa] STEP 1', 'na_agencia': 'faz',
+                 'campanha': {'nome': 'Manutenção pós-caneta', 'pedido': 'Campanha para quem usou caneta manter o resultado.', 'objetivo': 'Captação de leads', 'canais': ['Instagram', 'WhatsApp'], 'divulgacao': 'Pago', 'fatos': 'Sem promessa de resultado.'}},
+                {'nome': '1. Lembrança', 'objetivo': 'Ser lembrada', 'meta': 'Alcance', 'publico': 'Mulheres 35+', 'destino': 'Nenhum', 'mensagem': 'x', 'metrica': 'Alcance', 'base': '[Pesquisa] Ehrenberg-Bass', 'na_agencia': 'manual'}],
+                'testes': ['Teste A/B pós-caneta x sem remédio'], 'cuidados': ['Não desqualificar o remédio']}
+            self.fila.append(novo('evah', 'Minha recomendação: testar as duas mensagens em públicos separados.',
+                                  [{'tipo': 'plano', 'dados': plano}, {'tipo': 'publico_clientes', 'dados': {'grupo': 'clientes', 'semelhante': True, 'motivo': 'Ponte e exclusão na captação'}}],
+                                  [{'url': 'https://pubmed.gov/35441470/', 'titulo': 'STEP 1 trial extension'}]))
+            return ok({'minha': eu, 'pendente': True})
+        if a == 'novas':
+            saida = self.fila[:]; self.msgs += saida; self.fila = []
+            return ok({'msgs': saida})
         return route.fulfill(status=400, headers=H, body='{"erro":"Ação inválida"}')
