@@ -191,3 +191,30 @@ class MetaSim:
         p['status'] = prox[1]
         if a == 'proposta_aprovar': p['meta'] = {'posicionamentos': 'facebook, instagram e status do WhatsApp', 'avisos': [], 'ads': [{'formato': 'feed 4:5 + stories 9:16, com mensagem pronta'}]}
         return ok({'proposta': p})
+
+
+class ChatSim:
+    """Simula a função agencia-chat: 1ª fala → pergunta; 2ª → cartão criar_campanha; depois → explica a estratégia."""
+    def __init__(self):
+        self.msgs, self.chamadas = [], []
+
+    def handle(self, route):
+        r = route.request
+        if r.method == 'OPTIONS':
+            return route.fulfill(status=200, headers={'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*'})
+        b = json.loads(r.post_data or '{}'); a = b.get('acao'); self.chamadas.append((a, b))
+        ok = lambda c: route.fulfill(status=200, headers=H, body=json.dumps(c))
+        novo = lambda papel, texto, acoes=None: {'id': str(uuid.uuid4()), 'papel': papel, 'texto': texto, 'acoes': acoes, 'criado_em': '2026-12-07T16:00:00Z'}
+        if a == 'inicio': return ok({'msgs': self.msgs, 'nome': 'Ana'})
+        if a == 'limpar': self.msgs = []; return ok({'ok': True})
+        if a == 'evento': m = novo('sistema', b['texto']); self.msgs.append(m); return ok({'msg': m})
+        if a == 'falar':
+            eu = novo('eu', b.get('texto') or '(áudio)'); self.msgs.append(eu)
+            n = len([x for x in self.msgs if x['papel'] == 'eu'])
+            if n == 1: ev = novo('evah', 'Ótimo! Vai ter alguma condição especial, tipo avaliação sem custo? Se não, sigo sem oferta.')
+            elif n == 2: ev = novo('evah', 'Perfeito. Resumo:\n• Preenchimento labial natural\n• Mulheres 40+, só Indaiatuba\nToque em Confirmar para eu criar a campanha e preparar a estratégia.',
+                                   [{'tipo': 'criar_campanha', 'dados': {'nome': 'Lábios naturais 40+', 'pedido': 'Campanha de preenchimento labial natural para mulheres 40+ em Indaiatuba, com avaliação sem custo em dezembro.',
+                                     'objetivo': 'Captação de leads', 'canais': ['Instagram', 'WhatsApp'], 'divulgacao': 'Orgânico e pago', 'fatos': 'Avaliação sem custo em dezembro. Público: mulheres 40+.', 'assumido': ['Canais Instagram e WhatsApp']}}])
+            else: ev = novo('evah', 'A estratégia propõe conversas no WhatsApp com foco em naturalidade. Quer aprovar?')
+            self.msgs.append(ev); return ok({'minha': eu, 'resposta': ev})
+        return route.fulfill(status=400, headers=H, body='{"erro":"Ação inválida"}')

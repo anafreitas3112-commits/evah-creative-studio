@@ -232,6 +232,8 @@
     equipeStatus: function () { return chamar("equipe_status"); },
     // Campanhas na Meta (07/12/2026): propor, aprovar (cria pausada), ativar dentro das travas, pausar; números por campanha.
     meta: function (acao, dados) { return chamar(acao, dados, "agencia-meta"); },
+    // Fale com a Evah (07/12/2026): conversa que monta o briefing; cartões de ação executados pelo app.
+    chat: function (acao, dados) { return chamar(acao, dados, "agencia-chat"); },
     enviarAntigas: enviarAntigas,
   };
 })();
