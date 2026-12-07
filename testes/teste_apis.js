@@ -13,6 +13,7 @@ global.fetch = async (url, op) => {
     return resposta(conta.status, conta.corpo);
   }
   if (url.includes("/functions/v1/agencia-meta-gateway")) { pedidosMeta.push(JSON.parse(op.body)); return resposta(metaStatus, metaStatus === 200 ? { account: { id: "act_1", name: "C", account_status: 1, currency: "BRL" }, permissions: [] } : { error: "x" }); }
+  if (url.includes("/functions/v1/agencia-texto")) { pedidosClaude.push(JSON.parse(op.body)); if (claudeFora) return resposta(503, { erro: "IA ocupada agora" }); return resposta(200, { resultado: claudeSaida, uso: { input_tokens: 50, output_tokens: 10 }, modelo: "claude-sonnet-5-5", custo_usd: 0.0002 }); }
   if (url.includes("/functions/v1/agencia-estudio")) { usos.push(JSON.parse(op.body)); return resposta(200, { ok: true }); }
   if (url.startsWith("https://api.openai.com/")) {
     chamadasOpenAI++;
@@ -21,6 +22,7 @@ global.fetch = async (url, op) => {
   }
   throw new Error("URL inesperada: " + url);
 };
+let pedidosClaude = [], claudeFora = true, claudeSaida = {}; // os casos antigos simulam a Claude fora (segue no modelo anterior)
 let saidaOpenAI = {}, textoSaida = "Legenda revisada", filaIA = [];
 function resposta(status, corpo) { return { ok: status >= 200 && status < 300, status, json: async () => corpo, clone() { return this; } }; }
 function chamar(mod, { auth, body, method = "POST", headers = {} } = {}) {
@@ -164,6 +166,34 @@ caso("Meta: unidade sem conta cadastrada mostra mensagem clara (404)", async () 
 caso("Meta: sem login nem chega no gateway", async () => {
   pedidosMeta = []; const r = await chamar(meta(), { body: {} });
   return r.code === 401 && pedidosMeta.length === 0;
+});
+
+const layoutRuim = { style: "minimal", headline: "bold", subheadline: "regular", cta: "1.2", background: "#ffffff", foreground: "#111111", accent: "#173b34", headlineScale: 1.4 };
+caso("criação usa a Claude (agencia-texto) e não chama a OpenAI; título 'bold' vira o título da peça", async () => {
+  claudeFora = false; pedidosClaude = [];
+  claudeSaida = { headline: "Boca bonita, sem exagero", subheadline: "Avaliação com especialista", cta: "Quero minha avaliação", copy: "Legenda", visual: "foto", format: "Stories", channel: "Instagram", notes: "", layout: { ...layoutRuim } };
+  const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "creative", channel: "Instagram", format: "Stories", brief: { request: "x" } } });
+  const L = r.body.result && r.body.result.layout;
+  return r.code === 200 && chamadasOpenAI === n && pedidosClaude.length === 1 && pedidosClaude[0].acao === "creative" && pedidosClaude[0].unidade === "indaiatuba"
+    && L.headline === "Boca bonita, sem exagero" && L.cta === "Quero minha avaliação" && L.subheadline === "Avaliação com especialista";
+});
+caso("Claude fora do ar: a criação segue no modelo anterior", async () => {
+  claudeFora = true;
+  filaIA = [{ headline: "Boca bonita", subheadline: "Avaliação", cta: "Quero minha avaliação", copy: "Legenda", visual: "foto", format: "Feed", channel: "Instagram", notes: "", layout: { ...layoutRuim, headline: "Boca bonita", subheadline: "Avaliação", cta: "Quero minha avaliação" } }];
+  const n = chamadasOpenAI, r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "creative", channel: "Instagram", format: "Feed", brief: { request: "x" } } });
+  claudeFora = false;
+  return r.code === 200 && chamadasOpenAI === n + 1;
+});
+caso("ajuste (design) que devolve 'bold' no título mantém o título anterior", async () => {
+  claudeFora = false; claudeSaida = { ...layoutRuim };
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "design", adjust: "título maior", layout: { ...layoutRuim, headline: "Título que estava", subheadline: "Sub", cta: "Quero minha avaliação" } } });
+  return r.code === 200 && r.body.result.headline === "Título que estava" && r.body.result.cta === "Quero minha avaliação";
+});
+caso("conferência da foto (foto_texto) vai para a Claude", async () => {
+  claudeFora = false; pedidosClaude = []; claudeSaida = { tem_texto: true, onde: "logotipo embaixo" };
+  const foto = "data:image/jpeg;base64," + "A".repeat(200);
+  const r = await chamar(agency(), { auth: "Bearer BOM", body: { consent: true, action: "foto_texto", photo: foto } });
+  return r.code === 200 && r.body.result.tem_texto === true && pedidosClaude[0].acao === "foto_texto" && pedidosClaude[0].imagem === foto;
 });
 
 (async () => {
