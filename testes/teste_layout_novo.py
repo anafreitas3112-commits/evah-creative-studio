@@ -217,6 +217,18 @@ with sync_playwright() as p:
         assert pg.evaluate("current.items.at(-1).fotoPropria && current.items.at(-1).format==='Feed'")
         foto(pg, '10c-minha-arte')
         resultados.append(('Usar minha foto ou arte: arte pronta no tamanho certo e encaixada; foto vira arte sem foto nova', erros[:]))
+        # Refazer do zero (foto da clínica: sem foto nova) e excluir peça
+        pg.click('#results .abas button:has-text("Todas")')
+        pg.locator('#cards article.peca').last.locator('text=Abrir peça').click(); pg.wait_for_selector('dialog.peca-dlg[open]')
+        CHAMADAS_IA.clear(); idv = pg.evaluate("current.items.at(-1).id")
+        pg.click('dialog.peca-dlg button:has-text("Refazer do zero")'); pg.wait_for_function("document.querySelector('#status').textContent.includes('refeita do zero')")
+        assert 'creative' in CHAMADAS_IA and 'image' not in CHAMADAS_IA and 'audit' in CHAMADAS_IA, CHAMADAS_IA
+        assert pg.evaluate(f"current.items.at(-1).id === '{idv}' && current.items.at(-1).fotoPropria && current.items.at(-1).history.length > 0")
+        n0 = pg.evaluate("current.items.length")
+        pg.click('dialog.peca-dlg button:has-text("Excluir peça")'); pg.wait_for_function(f"current.items.length === {n0 - 1}")
+        assert pg.evaluate(f"!current.items.some(v => v.id === '{idv}')")
+        pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
+        resultados.append(('Peça: refazer do zero (mantém a foto da clínica) e excluir', erros[:]))
         pg.click('#stageNav button:has-text("4. Publicar")'); pg.wait_for_selector('#mediaStage:not([hidden])')
         # Publicar no status dos celulares (sem Meta), escolhendo os números
         pg.click('#mediaStage button:has-text("Status dos celulares")'); pg.wait_for_selector('#mediaStage label:has-text("1272")')
