@@ -149,6 +149,22 @@ class Estudio:
         if acao == 'equipe_status':
             return ok({'ativo': True, 'total': 9, 'postaram': ['Ana', 'Lucy', 'Bia', 'Carla', 'Duda', 'Gabi'], 'faltam': ['Júlia', 'Priscila', 'Letícia'],
                        'sugerido': next((x['titulo'] for x in eq.values() if x['ativo'] and x['tipo'] == 'status'), None)})
+        if acao == 'status_numeros':
+            return ok({'numeros': [{'slug': 'clinica-1758', 'nome': '1758', 'final': '1758', 'padrao': True},
+                                   {'slug': 'n1324', 'nome': '1324', 'final': '1324', 'padrao': False},
+                                   {'slug': 'r1272', 'nome': '1272', 'final': '1272', 'padrao': False}]})
+        if acao == 'status_postar':
+            if not b.get('canais'): return falha(400, 'Escolha pelo menos um celular.')
+            if not b.get('png_base64'): return falha(400, 'Arte inválida.')
+            self.status_posts = getattr(self, 'status_posts', [])
+            res = []
+            for c in b['canais']:
+                self.status_posts.append({'criativo_id': b['criativo_id'], 'canal': c, 'legenda': b.get('legenda'), 'png': len(b['png_base64'])})
+                res.append({'canal': c, 'final': c[-4:], 'ok': True, 'erro': None})
+            return ok({'ok': True, 'resultado': res})
+        if acao == 'status_historico':
+            return ok({'itens': [{'id': str(i), 'final': x['canal'][-4:], 'titulo': x['legenda'], 'legenda': x['legenda'], 'situacao': 'postado',
+                                  'pedido_por_nome': 'Ana', 'criado_em': '2026-12-07T18:00:00Z', 'postado_em': '2026-12-07T18:00:01Z'} for i, x in enumerate(getattr(self, 'status_posts', []))]})
         return falha(400, 'Ação inválida')
 
 

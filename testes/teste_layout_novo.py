@@ -151,7 +151,7 @@ with sync_playwright() as p:
         # Campanhas na Meta: propor com as peças aprovadas, aprovar (cria pausada), ativar; números da Meta
         pg.click('#biblioVoltar'); pg.wait_for_selector('#homeView:not([hidden])')
         pg.click('#campaignList article.camp:has-text("Gordura localizada 40+") button:has-text("Abrir")'); pg.wait_for_selector('#results:not([hidden])')
-        pg.click('#stageNav button:has-text("Publicar na Meta")'); pg.wait_for_selector('#mediaStage:not([hidden]) .meta-ideia')
+        pg.click('#stageNav button:has-text("4. Publicar")'); pg.wait_for_selector('#mediaStage:not([hidden]) .meta-ideia')
         assert pg.locator('#stageNav button').count() == 4
         pg.wait_for_selector('#mediaStage .aviso:not([hidden])'); pg.wait_for_timeout(500)
         foto(pg, '9-publicar-meta')
@@ -171,6 +171,19 @@ with sync_playwright() as p:
         pg.click('#mediaStage article.camp button:has-text("Ativar")'); pg.wait_for_selector('#mediaStage article.camp:has-text("No ar")')
         assert MS.propostas[0]['status'] == 'ativa'
         foto(pg, '10-proposta-no-ar')
+        # Publicar no status dos celulares (sem Meta), escolhendo os números
+        pg.click('#mediaStage button:has-text("Status dos celulares")'); pg.wait_for_selector('#mediaStage label:has-text("1272")')
+        assert pg.locator('#mediaStage .meta-ideia').count() >= 1 and 'Vertical 9:16 ✓' in pg.inner_text('#mediaStage')
+        pg.check('#mediaStage label:has-text("1272") input'); pg.check('#mediaStage label:has-text("1758") input')
+        pg.fill('#mediaStage .meta-textos textarea', 'Gordura localizada tem saída ✨ Chama aqui')
+        pg.dispatch_event('#mediaStage .meta-textos textarea', 'change')
+        foto(pg, '10b-status-celulares')
+        pg.click('#mediaStage button:has-text("Postar agora nos status")'); pg.wait_for_selector('#mediaStage table.meta-tab td:has-text("postado")')
+        sp = est.status_posts
+        assert sorted(x['canal'] for x in sp) == ['clinica-1758', 'r1272'] and all(x['legenda'] == 'Gordura localizada tem saída ✨ Chama aqui' for x in sp), sp
+        assert '✓' in pg.inner_text('#status')
+        pg.click('#mediaStage button:has-text("Anúncio na Meta")'); pg.wait_for_selector('#mediaStage button:has-text("Criar na Meta (pausada)")')
+        resultados.append(('Publicar: status dos celulares escolhendo os números (sem Meta), com histórico', erros[:]))
         pg.click('#backHome'); pg.wait_for_selector('#homeView:not([hidden])')
         pg.click('#homeView button:has-text("Meta")'); pg.wait_for_selector('#metaView table.meta-tab'); pg.wait_for_timeout(600)
         assert 'bem acima da média' in pg.inner_text('#metaView') and 'No ar' in pg.inner_text('#metaView')

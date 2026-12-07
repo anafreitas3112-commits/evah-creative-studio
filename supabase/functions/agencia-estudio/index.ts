@@ -15,6 +15,8 @@
 //   aprendizado_salvar {regras, origem, detalhe?} -> grava a lista nova de regras (guarda o histórico)
 //   equipe_itens / equipe_liberar {criativo_id, tipo, texto_lead, texto_casa, png_base64} / equipe_retirar {id} / equipe_status
 //                   -> Biblioteca da equipe: peças liberadas para cada pessoa usar no próprio WhatsApp (app Evah Atendimento)
+//   status_numeros / status_postar {criativo_id, png_base64, legenda, canais} / status_historico {campanha_id?}
+//                   -> posta a arte no status dos celulares da unidade (Stevo), só admin/rede
 //   biblioteca      -> todos os conteúdos (criativos) das campanhas não arquivadas da unidade, com link da foto (Biblioteca)
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -172,6 +174,70 @@ Deno.serve(async (req) => {
       const [sug] = await sql`select titulo from agencia_estudio.equipe_conteudos where unidade = ${unidade} and ativo and tipo = 'status' order by liberado_em desc limit 1`;
       return reply(200, { ativo: true, total: equipe.length, postaram: equipe.filter((p: any) => feitos.has(String(p.id))).map((p: any) => p.nome),
         faltam: equipe.filter((p: any) => !feitos.has(String(p.id))).map((p: any) => p.nome), sugerido: sug?.titulo ?? null });
+    }
+
+    // Status dos celulares (07/12/2026): a gestão posta a arte vertical no status dos números da unidade ligados pela Stevo,
+    // escolhendo os números. Sem Meta. Sempre com o toque de uma pessoa. O número oficial (API da Meta) não posta status.
+    if (acao === "status_numeros" || acao === "status_postar" || acao === "status_historico") {
+      if (!/^[a-z_]{3,30}$/.test(unidade)) throw new Falha(400, "Unidade inválida");
+      const [pp] = await sql`select 1 from contas.acessos where user_id = ${eu.user_id} and sistema = ${SISTEMA} and ativo
+        and (papel = 'rede' or (unidade = ${unidade} and papel = 'admin')) limit 1`;
+      if (!pp) throw new Falha(403, "Só a administradora da unidade posta no status.");
+      const [tem] = await sql`select to_regclass(${unidade + ".atd_canais"}) is not null as t`;
+      const nums: any[] = tem.t ? await sql.unsafe(`select slug, nome, numero, padrao, base_url, api_key_secret from ${unidade}.atd_canais
+        where ativo and provedor = 'stevo' order by padrao desc, slug`) : [];
+      if (acao === "status_numeros")
+        return reply(200, { numeros: nums.map((n) => ({ slug: n.slug, nome: n.nome, final: String(n.numero ?? "").slice(-4), padrao: n.padrao })) });
+      if (acao === "status_historico") {
+        const rows = await sql`select p.id, p.criativo_id, p.campanha_id, coalesce(cr.titulo, e.titulo) as titulo, right(p.numero, 4) as final,
+            p.situacao, p.legenda, p.pedido_por_nome, p.criado_em, p.postado_em
+          from agencia_estudio.status_posts p left join agencia_estudio.criativos cr on cr.id = p.criativo_id
+          left join agencia_estudio.equipe_conteudos e on e.id = p.conteudo_id
+          where p.unidade = ${unidade} ${UUID.test(String(b.campanha_id ?? "")) ? sql`and p.campanha_id = ${b.campanha_id}` : sql``}
+          order by p.criado_em desc limit 60`;
+        return reply(200, { itens: rows });
+      }
+      // status_postar {criativo_id, png_base64, legenda, canais:[slug]}
+      if (typeof b.criativo_id !== "string" || !UUID.test(b.criativo_id)) throw new Falha(400, "Peça inválida");
+      const canais: string[] = Array.isArray(b.canais) ? [...new Set(b.canais.map(String))] as string[] : [];
+      if (!canais.length || canais.length > 5) throw new Falha(400, "Escolha pelo menos um celular.");
+      const [cr] = await sql`select id, campanha_id, aprovado from agencia_estudio.criativos where id = ${b.criativo_id} and unidade = ${unidade}`;
+      if (!cr) throw new Falha(404, "Peça não encontrada nesta unidade.");
+      if (!cr.aprovado) throw new Falha(400, "Aprove a peça antes de postar.");
+      if (typeof b.png_base64 !== "string" || !b.png_base64 || b.png_base64.length > 11_000_000) throw new Falha(400, "Arte inválida.");
+      const bytes = Uint8Array.from(atob(b.png_base64), (c) => c.charCodeAt(0));
+      const caminho = `${unidade}/status/${crypto.randomUUID()}.png`;
+      const { error: ee } = await arquivos().upload(caminho, bytes, { contentType: "image/png", upsert: false });
+      if (ee) throw new Falha(500, "Não foi possível guardar a arte.");
+      const { data: assinada } = await arquivos().createSignedUrl(caminho, 3600);
+      if (!assinada?.signedUrl) throw new Falha(500, "Não foi possível abrir a arte.");
+      const legenda = txt(b.legenda, 700).trim();
+      const nomeEu = eu.nome ?? eu.email ?? "Agência";
+      const resultado: any[] = [];
+      for (const slug of canais) {
+        const n = nums.find((x) => x.slug === slug);
+        if (!n) { resultado.push({ canal: slug, ok: false, erro: "Esse número não posta status" }); continue; }
+        const [p] = await sql`insert into agencia_estudio.status_posts (criativo_id, campanha_id, imagem_path, unidade, canal_slug, numero, legenda, situacao, pedido_por, pedido_por_nome)
+          values (${cr.id}, ${cr.campanha_id}, ${caminho}, ${unidade}, ${slug}, ${n.numero}, ${legenda}, 'enviando', ${eu.user_id}, ${nomeEu}) returning id`;
+        const chave = Deno.env.get(n.api_key_secret);
+        let ok = false, resp: any = null;
+        if (!chave) resp = { erro: "chave do número não configurada" };
+        else {
+          try {
+            const r = await fetch(`${String(n.base_url).replace(/\/$/, "")}/send/status`, { method: "POST",
+              headers: { apikey: chave, "Content-Type": "application/json" },
+              body: JSON.stringify({ type: "image", url: assinada.signedUrl, caption: legenda }), signal: AbortSignal.timeout(45000) });
+            const t = await r.text();
+            let j: any; try { j = JSON.parse(t); } catch { j = { texto: t.slice(0, 500) }; }
+            resp = { http: r.status, message: j?.message ?? null, id: j?.data?.Info?.ID ?? null, erro: r.ok ? null : (j?.error || j?.message || j?.texto || null) };
+            ok = r.ok;
+          } catch (err) { resp = { erro: String(err).slice(0, 300) }; }
+        }
+        await sql`update agencia_estudio.status_posts set situacao = ${ok ? "postado" : "falhou"}, resposta = ${sql.json(resp)},
+          postado_em = ${ok ? new Date() : null} where id = ${p.id}`;
+        resultado.push({ canal: slug, final: String(n.numero).slice(-4), ok, erro: ok ? null : String(resp?.erro || `HTTP ${resp?.http ?? "?"}`).slice(0, 200) });
+      }
+      return reply(200, { ok: resultado.every((r) => r.ok), resultado });
     }
 
     // Aprendizado do auditor (07/12/2026): o que a revisão apontou vira regra para as próximas peças da unidade.
