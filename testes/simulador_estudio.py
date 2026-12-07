@@ -149,6 +149,11 @@ class Estudio:
         if acao == 'equipe_status':
             return ok({'ativo': True, 'total': 9, 'postaram': ['Ana', 'Lucy', 'Bia', 'Carla', 'Duda', 'Gabi'], 'faltam': ['Júlia', 'Priscila', 'Letícia'],
                        'sugerido': next((x['titulo'] for x in eq.values() if x['ativo'] and x['tipo'] == 'status'), None)})
+        if acao == 'marca':
+            return ok({'logo': None, 'rodape': getattr(self, 'rodape', '')})
+        if acao == 'marca_salvar':
+            self.rodape = b.get('rodape', ''); self.logo = bool(b.get('logo_png'))
+            return ok({'ok': True, 'rodape': self.rodape, 'logo': self.logo})
         if acao == 'status_numeros':
             return ok({'numeros': [{'slug': 'clinica-1758', 'nome': '1758', 'final': '1758', 'padrao': True},
                                    {'slug': 'n1324', 'nome': '1324', 'final': '1324', 'padrao': False},

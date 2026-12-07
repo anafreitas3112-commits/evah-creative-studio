@@ -17,6 +17,7 @@
 //                   -> Biblioteca da equipe: peças liberadas para cada pessoa usar no próprio WhatsApp (app Evah Atendimento)
 //   status_numeros / status_postar {criativo_id, png_base64, legenda, canais} / status_historico {campanha_id?}
 //                   -> posta a arte no status dos celulares da unidade (Stevo), só admin/rede
+//   marca / marca_salvar {logo_png?, rodape?} -> logotipo e texto legal da unidade (opcionais; salvar só admin/rede)
 //   biblioteca      -> todos os conteúdos (criativos) das campanhas não arquivadas da unidade, com link da foto (Biblioteca)
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -238,6 +239,36 @@ Deno.serve(async (req) => {
         resultado.push({ canal: slug, final: String(n.numero).slice(-4), ok, erro: ok ? null : String(resp?.erro || `HTTP ${resp?.http ?? "?"}`).slice(0, 200) });
       }
       return reply(200, { ok: resultado.every((r) => r.ok), resultado });
+    }
+
+    // Marca da unidade (07/12/2026), opcional: logotipo (PNG) e texto legal (ex.: responsável técnico e registro).
+    // Fica no espaço de arquivos ({unidade}/marca/), sem tabela nova. Sem logotipo, a arte usa o nome da marca em texto.
+    if (acao === "marca") {
+      const { data: j } = await arquivos().download(`${unidade}/marca/marca.json`);
+      const m = j ? JSON.parse(await j.text()) : {};
+      const { data: l } = await arquivos().createSignedUrl(`${unidade}/marca/logo.png`, 3600);
+      const tem = m.logo ? l?.signedUrl ?? null : null;
+      return reply(200, { logo: tem, rodape: m.rodape ?? "" });
+    }
+    if (acao === "marca_salvar") {
+      const [pp] = await sql`select 1 from contas.acessos where user_id = ${eu.user_id} and sistema = ${SISTEMA} and ativo
+        and (papel = 'rede' or (unidade = ${unidade} and papel = 'admin')) limit 1`;
+      if (!pp) throw new Falha(403, "Só a administradora da unidade muda a marca.");
+      const { data: j } = await arquivos().download(`${unidade}/marca/marca.json`);
+      const m: any = j ? JSON.parse(await j.text()) : {};
+      if (typeof b.rodape === "string") m.rodape = txt(b.rodape, 160).trim();
+      if (b.logo_png === null) m.logo = false;
+      if (typeof b.logo_png === "string" && b.logo_png) {
+        if (b.logo_png.length > 3_000_000) throw new Falha(400, "Logotipo grande demais.");
+        const bytes = Uint8Array.from(atob(b.logo_png), (c) => c.charCodeAt(0));
+        const { error } = await arquivos().upload(`${unidade}/marca/logo.png`, bytes, { contentType: "image/png", upsert: true });
+        if (error) throw new Falha(500, "Não foi possível guardar o logotipo.");
+        m.logo = true;
+      }
+      m.atualizado_em = new Date().toISOString();
+      const { error } = await arquivos().upload(`${unidade}/marca/marca.json`, new TextEncoder().encode(JSON.stringify(m)), { contentType: "application/json", upsert: true });
+      if (error) throw new Falha(500, "Não foi possível guardar a marca.");
+      return reply(200, { ok: true, rodape: m.rodape ?? "", logo: !!m.logo });
     }
 
     // Aprendizado do auditor (07/12/2026): o que a revisão apontou vira regra para as próximas peças da unidade.
