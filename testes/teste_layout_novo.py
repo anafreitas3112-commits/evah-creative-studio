@@ -156,7 +156,7 @@ with sync_playwright() as p:
         pg.click('#mediaStage button:has-text("Criar na Meta (pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
         assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] == 'Gordura localizada tem saída' and nova['campanha_id'], nova
-        assert nova['anuncios'][0]['png_base64_vertical'] and nova['idade_min'] == 40 and nova['mensagem_inicial'].startswith('Oi!'), {k: v for k, v in nova.items() if k != 'anuncios'}
+        assert nova.get('local') == 'cidade' and nova['anuncios'][0]['png_base64_vertical'] and nova['idade_min'] == 40 and nova['mensagem_inicial'].startswith('Oi!'), {k: v for k, v in nova.items() if k != 'anuncios'}
         import base64 as _b, struct as _s
         def _tam(b64): d = _b.b64decode(b64); return _s.unpack('>II', d[16:24])
         assert _tam(nova['anuncios'][0]['png_base64']) == (1080, 1350) and _tam(nova['anuncios'][0]['png_base64_vertical']) == (1080, 1920)

@@ -33,7 +33,9 @@ const MAX_ANUNCIOS = 3;
 
 // Dados fixos da publicação por unidade (página, Instagram, WhatsApp oficial e região). Hoje só Indaiatuba publica.
 const PUBLICACAO: Record<string, any> = {
+  // 07/12/2026 (Ana): o padrão é SÓ a cidade de Indaiatuba (chave da Meta 255192, sem raio). "regiao" = raio em Indaiatuba, Itupeva e Elias Fausto/Monte Mor.
   indaiatuba: { pagina: "267949363068451", instagram: "17841467084440948", whats: "5519986091238",
+    cidade: { cities: [{ key: "255192" }], location_types: ["home", "recent"] }, nome_cidade: "Indaiatuba",
     geo: { custom_locations: [
       { latitude: -23.048893, longitude: -47.349701, radius: 7, distance_unit: "kilometer" },
       { latitude: -23.099682, longitude: -47.217865, radius: 12, distance_unit: "kilometer" },
@@ -115,7 +117,8 @@ Deno.serve(async (req) => {
       let mi = Math.round(Number(p?.idade_min) || 24), ma = Math.round(Number(p?.idade_max) || 65);
       mi = Math.min(Math.max(mi, 18), 65); ma = Math.min(Math.max(ma, mi), 65);
       const mensagem_inicial = String(p?.mensagem_inicial ?? "").trim().slice(0, 160) || null, saudacao = String(p?.saudacao ?? "").trim().slice(0, 300) || null;
-      return { genero, idade_min: mi, idade_max: ma, mensagem_inicial, saudacao };
+      const local = p?.local === "regiao" ? "regiao" : "cidade";
+      return { genero, idade_min: mi, idade_max: ma, mensagem_inicial, saudacao, local };
     };
     const acao = String(b?.acao ?? "");
 
@@ -218,12 +221,12 @@ Deno.serve(async (req) => {
         const camp = await graph(`act_${p.conta}/campaigns`, { name: `[EVAH] ${p.nome}`, objective: "OUTCOME_ENGAGEMENT", status: "PAUSED",
           special_ad_categories: "[]", daily_budget: String(Math.round(Number(p.orcamento_diario) * 100)), bid_strategy: "LOWEST_COST_WITHOUT_CAP" }, "POST");
         meta.campaign_id = camp.id;
-        const targeting: any = { geo_locations: pubCfg.geo, age_min: pub.idade_min, age_max: pub.idade_max, targeting_automation: { advantage_audience: 0 } };
+        const targeting: any = { geo_locations: pub.local === "regiao" ? pubCfg.geo : pubCfg.cidade, age_min: pub.idade_min, age_max: pub.idade_max, targeting_automation: { advantage_audience: 0 } };
         if (pub.genero !== "todos") targeting.genders = [pub.genero === "masculino" ? 1 : 2];
         meta.avisos = [];
         const comPosicoes = (whats: boolean) => ({ ...targeting, publisher_platforms: whats ? ["facebook", "instagram", "whatsapp"] : ["facebook", "instagram"],
           facebook_positions: ["feed", "story", "facebook_reels"], instagram_positions: ["stream", "story", "explore", "reels"], ...(whats ? { whatsapp_positions: ["status"] } : {}) });
-        const criarConjunto = (tg: any) => graph(`act_${p.conta}/adsets`, { name: `[EVAH] ${p.nome} · ${pub.genero} ${pub.idade_min}-${pub.idade_max}`, campaign_id: camp.id, status: "ACTIVE",
+        const criarConjunto = (tg: any) => graph(`act_${p.conta}/adsets`, { name: `[EVAH] ${p.nome} · ${pub.genero} ${pub.idade_min}-${pub.idade_max} · ${pub.local === "regiao" ? "região" : pubCfg.nome_cidade}`, campaign_id: camp.id, status: "ACTIVE",
           billing_event: "IMPRESSIONS", optimization_goal: "CONVERSATIONS", destination_type: "WHATSAPP",
           promoted_object: JSON.stringify({ page_id: pubCfg.pagina, whatsapp_phone_number: pubCfg.whats }), targeting: JSON.stringify(tg) }, "POST");
         let conj: any;
