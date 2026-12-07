@@ -44,6 +44,10 @@ async function exigirLogin(req, res) {
 async function fetchIA(url, opcoes) {
   const r = await fetch(url, opcoes);
   const ctx = als.getStore();
+  if (ctx && String(url).includes("/functions/v1/agencia-texto")) {
+    ctx.chamadas++;
+    try { const j = await r.clone().json(); ctx.tokens_entrada += j.uso?.input_tokens || 0; ctx.tokens_saida += j.uso?.output_tokens || 0; if (j.modelo) ctx.modelo = j.modelo; } catch {}
+  }
   if (ctx && String(url).startsWith("https://api.openai.com/")) {
     ctx.chamadas++;
     try {
@@ -92,3 +96,6 @@ function comUso(rota, acaoDe) {
 module.exports = exigirLogin;
 module.exports.fetchIA = fetchIA;
 module.exports.comUso = comUso;
+module.exports.ctx = () => als.getStore();
+module.exports.BASE = BASE;
+module.exports.KEY = KEY;

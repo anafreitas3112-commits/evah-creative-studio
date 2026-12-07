@@ -21,6 +21,7 @@ except Exception:
 
 MS = MetaSim()
 CHAMADAS_IA = []
+FOTO_COM_TEXTO = []
 CS = ChatSim()
 def montar(b, est, largura=1280, altura=900):
     ctx = b.new_context(viewport={'width': largura, 'height': altura}, device_scale_factor=1)
@@ -59,7 +60,7 @@ def montar(b, est, largura=1280, altura=900):
             res = {'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'copy': 'Legenda', 'visual': 'v', 'format': b.get('format'), 'channel': b.get('channel'), 'notes': '',
                    'layout': {'style': 'overlay', 'headline': 'Sua boca, natural', 'subheadline': 'Avaliação com especialista', 'cta': 'Quero minha avaliação', 'background': '#ffffff', 'foreground': '#111111', 'accent': '#173b34'}}
         if b.get('action') == 'foto_texto':
-            res = {'tem_texto': CHAMADAS_IA.count('foto_texto') == 1, 'onde': 'logotipo embaixo'}
+            res = {'tem_texto': FOTO_COM_TEXTO.pop(0) if FOTO_COM_TEXTO else False, 'onde': 'logotipo embaixo'}
         if b.get('action') == 'audit':
             res = {'score': 95, 'critical': [], 'improvements': [], 'summary': 'ok'}
         if b.get('action') == 'design':
@@ -131,12 +132,22 @@ with sync_playwright() as p:
         pg.click('dialog.peca-dlg .ajuste button:has-text("Outra foto")')
         CHAMADAS_IA.clear(); pg.click('dialog.peca-dlg .ajuste button:has-text("Pedir ajuste")')
         pg.wait_for_function("document.querySelector('#status').textContent.includes('Ajuste salvo')")
-        assert CHAMADAS_IA == ['design', 'image'], CHAMADAS_IA
+        assert CHAMADAS_IA[:2] == ['design', 'image'] and set(CHAMADAS_IA[2:]) <= {'foto_texto'}, CHAMADAS_IA
         assert 'Arte:' in pg.inner_text('#status') and 'Foto nova' in pg.inner_text('#status'), pg.inner_text('#status')
         # Regra fixa 1: foto com texto/logotipo dentro é refeita sozinha uma vez
-        CHAMADAS_IA.clear()
+        CHAMADAS_IA.clear(); FOTO_COM_TEXTO[:] = [True]
+        pg.evaluate("current.items.forEach(v=>{delete v.fotoVerificada})")
         r = pg.evaluate("(async()=>{const v=current.items.find(x=>x.photo);await review(v,true);return {f:!!v.fotoComTexto,e:v.error||''}})()")
         assert [x for x in CHAMADAS_IA if x != 'lessons'][:5] == ['audit', 'foto_texto', 'image', 'audit', 'foto_texto'] and not r['f'], (CHAMADAS_IA, r)
+        # Conferência automática: título "bold" é corrigido sozinho; palavra proibida sem correção bloqueia a aprovação
+        CHAMADAS_IA.clear()
+        q = pg.evaluate("""(async()=>{const v=structuredClone(current.items.find(x=>x.photo&&!x.approved));v.id=crypto.randomUUID();v.layout.headline='bold';v.layout.cta='1.2';v.fotoVerificada=String(v.photo).length+':'+String(v.photo).slice(-48);v.fotoTextoOnde='';
+          const q1=await garantirQualidade(v);const h=v.layout.headline;
+          v.layout.headline='Resultado garantido na hora';const q2=await garantirQualidade(v,{tentativas:0});
+          let bloqueou=false;current.items.push(v);try{await aprovar(v)}catch(e){bloqueou=/conferência/.test(e.message)}current.items.pop();
+          return {ok1:q1.ok,h,ok2:q2.ok,p2:q2.problemas,bloqueou}})()""")
+        assert q['ok1'] and q['h'] == 'Sua boca, natural' and 'creative' in CHAMADAS_IA, (q, CHAMADAS_IA)
+        assert not q['ok2'] and any('proibida' in x for x in q['p2']), q
         antes = pg.evaluate("current.items.filter(v=>v.approved).length")
         aberta1 = pg.inner_text('dialog.peca-dlg .peca-topo b')
         pg.click('dialog.peca-dlg button:has-text("Aprovar e ir para a próxima")'); pg.wait_for_timeout(700)
