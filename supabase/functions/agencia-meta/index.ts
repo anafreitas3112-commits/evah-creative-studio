@@ -10,7 +10,11 @@
 //   situacao                     → travas, gasto de hoje e do mês, o que está ativo agora na conta do piloto
 //   numeros {de, ate}            → números da Meta por campanha (todas as contas da clínica) + avisos simples
 //   propostas                    → campanhas propostas pela Agência e pela Evah Marketing, com as imagens
-//   proposta_nova {nome, objetivo?, orcamento_diario, genero, idade_min, idade_max, campanha_id?, anuncios:[{criativo_id?, titulo, texto, png_base64}]}
+//   proposta_nova {nome, objetivo?, orcamento_diario, genero, idade_min, idade_max, mensagem_inicial?, saudacao?, campanha_id?,
+//                  anuncios:[{criativo_id?, titulo, texto, png_base64 (feed 4:5), png_base64_vertical? (stories/reels/status 9:16)}]}
+// 07/12/2026 (análise da 1ª campanha): posicionamentos só Facebook, Instagram e status do WhatsApp; cada anúncio com a arte 4:5 no feed
+//   e a 9:16 em stories/reels/status (personalização por posicionamento); mensagem pronta no WhatsApp. Se a Meta recusar uma dessas
+//   opções, cai para a mais simples e registra o aviso em meta.avisos (a campanha nunca fica pela metade).
 //   proposta_aprovar {id} / proposta_ativar {id} / proposta_pausar {id} / proposta_recusar {id, obs?}
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
@@ -102,14 +106,16 @@ Deno.serve(async (req) => {
       return p;
     }
     async function comImagens(p: any) {
-      const m = await links((p.anuncios ?? []).map((a: any) => a.imagem_path));
-      return { ...p, anuncios: (p.anuncios ?? []).map((a: any) => ({ ...a, imagem_url: a.imagem_path ? m[a.imagem_path] ?? null : null })) };
+      const m = await links((p.anuncios ?? []).flatMap((a: any) => [a.imagem_path, a.imagem_path_vertical]));
+      return { ...p, anuncios: (p.anuncios ?? []).map((a: any) => ({ ...a, imagem_url: a.imagem_path ? m[a.imagem_path] ?? null : null,
+        imagem_url_vertical: a.imagem_path_vertical ? m[a.imagem_path_vertical] ?? null : null })) };
     }
     const publico = (p: any) => {
       const genero = ["masculino", "feminino"].includes(String(p?.genero)) ? String(p.genero) : "todos";
       let mi = Math.round(Number(p?.idade_min) || 24), ma = Math.round(Number(p?.idade_max) || 65);
       mi = Math.min(Math.max(mi, 18), 65); ma = Math.min(Math.max(ma, mi), 65);
-      return { genero, idade_min: mi, idade_max: ma };
+      const mensagem_inicial = String(p?.mensagem_inicial ?? "").trim().slice(0, 160) || null, saudacao = String(p?.saudacao ?? "").trim().slice(0, 300) || null;
+      return { genero, idade_min: mi, idade_max: ma, mensagem_inicial, saudacao };
     };
     const acao = String(b?.acao ?? "");
 
@@ -168,11 +174,16 @@ Deno.serve(async (req) => {
         const titulo = String(a?.titulo ?? "").trim().slice(0, 60), texto = String(a?.texto ?? "").trim().slice(0, 2000);
         if (!titulo || !texto) throw new Falha(400, `O anúncio ${i + 1} precisa de título e texto`);
         if (typeof a.png_base64 !== "string" || !a.png_base64 || a.png_base64.length > 11_000_000) throw new Falha(400, `Falta a arte do anúncio ${i + 1}`);
-        const bytes = Uint8Array.from(atob(a.png_base64), (c) => c.charCodeAt(0));
-        const caminho = `${unidade}/meta/${crypto.randomUUID()}.png`;
-        const { error } = await admin.storage.from(BUCKET).upload(caminho, bytes, { contentType: "image/png", upsert: false });
-        if (error) throw new Falha(500, "Não foi possível guardar a arte.");
-        anuncios.push({ titulo, texto, imagem_path: caminho, image_hash: null, criativo_id: typeof a.criativo_id === "string" && UUID.test(a.criativo_id) ? a.criativo_id : null });
+        const subir = async (b64: string) => {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          const caminho = `${unidade}/meta/${crypto.randomUUID()}.png`;
+          const { error } = await admin.storage.from(BUCKET).upload(caminho, bytes, { contentType: "image/png", upsert: false });
+          if (error) throw new Falha(500, "Não foi possível guardar a arte.");
+          return caminho;
+        };
+        const vert = typeof a.png_base64_vertical === "string" && a.png_base64_vertical && a.png_base64_vertical.length < 11_000_000 ? await subir(a.png_base64_vertical) : null;
+        anuncios.push({ titulo, texto, imagem_path: await subir(a.png_base64), imagem_path_vertical: vert, image_hash: null, image_hash_vertical: null,
+          criativo_id: typeof a.criativo_id === "string" && UUID.test(a.criativo_id) ? a.criativo_id : null });
       }
       const pub = publico(b);
       const justificativa = typeof b.campanha_id === "string" && UUID.test(b.campanha_id) ? `Peças da campanha da Evah Agência ${b.campanha_id}` : null;
@@ -209,30 +220,67 @@ Deno.serve(async (req) => {
         meta.campaign_id = camp.id;
         const targeting: any = { geo_locations: pubCfg.geo, age_min: pub.idade_min, age_max: pub.idade_max, targeting_automation: { advantage_audience: 0 } };
         if (pub.genero !== "todos") targeting.genders = [pub.genero === "masculino" ? 1 : 2];
-        const conj = await graph(`act_${p.conta}/adsets`, { name: `[EVAH] ${p.nome} · ${pub.genero} ${pub.idade_min}-${pub.idade_max}`, campaign_id: camp.id, status: "ACTIVE",
+        meta.avisos = [];
+        const comPosicoes = (whats: boolean) => ({ ...targeting, publisher_platforms: whats ? ["facebook", "instagram", "whatsapp"] : ["facebook", "instagram"],
+          facebook_positions: ["feed", "story", "facebook_reels"], instagram_positions: ["stream", "story", "explore", "reels"], ...(whats ? { whatsapp_positions: ["status"] } : {}) });
+        const criarConjunto = (tg: any) => graph(`act_${p.conta}/adsets`, { name: `[EVAH] ${p.nome} · ${pub.genero} ${pub.idade_min}-${pub.idade_max}`, campaign_id: camp.id, status: "ACTIVE",
           billing_event: "IMPRESSIONS", optimization_goal: "CONVERSATIONS", destination_type: "WHATSAPP",
-          promoted_object: JSON.stringify({ page_id: pubCfg.pagina, whatsapp_phone_number: pubCfg.whats }), targeting: JSON.stringify(targeting) }, "POST");
+          promoted_object: JSON.stringify({ page_id: pubCfg.pagina, whatsapp_phone_number: pubCfg.whats }), targeting: JSON.stringify(tg) }, "POST");
+        let conj: any;
+        try { conj = await criarConjunto(comPosicoes(true)); meta.posicionamentos = "facebook, instagram e status do WhatsApp"; }
+        catch (e1) {
+          console.warn("conjunto com whatsapp", (e1 as Error).message); meta.recusas = [`conjunto com status do WhatsApp: ${(e1 as Error).message}`.slice(0, 300)];
+          try { conj = await criarConjunto(comPosicoes(false)); meta.posicionamentos = "facebook e instagram"; meta.avisos.push("Status do WhatsApp não aceito pela Meta nesta conta: ficou só Facebook e Instagram"); }
+          catch (e2) { console.warn("conjunto com posições", (e2 as Error).message); conj = await criarConjunto(targeting); meta.posicionamentos = "automáticos"; meta.avisos.push("A Meta não aceitou escolher os posicionamentos: ficaram os automáticos"); }
+        }
         meta.adset_id = conj.id;
+        const comWhats = meta.posicionamentos === "facebook, instagram e status do WhatsApp";
+        meta.recusas = meta.recusas || [];
+        const subirHash = async (caminho: string) => {
+          const { data: arq, error } = await admin.storage.from(BUCKET).download(caminho);
+          if (error || !arq) throw new Falha(400, "A imagem do anúncio sumiu: proponha de novo");
+          const buf = new Uint8Array(await arq.arrayBuffer());
+          let bin = ""; for (let k = 0; k < buf.length; k += 0x8000) bin += String.fromCharCode(...buf.subarray(k, k + 0x8000));
+          const j = await graph(`act_${p.conta}/adimages`, { bytes: btoa(bin), name: caminho.split("/").pop()! }, "POST");
+          const img: any = Object.values(j?.images ?? {})[0];
+          if (!img?.hash) throw new Falha(502, "A Meta não devolveu a imagem");
+          return String(img.hash);
+        };
+        const boasVindas = pub.mensagem_inicial ? { type: "VISUAL_EDITOR", version: 2, landing_screen_type: "welcome_message", media_type: "text",
+          text_format: { customer_action_type: "autofill_message", message: { text: pub.saudacao || "Olá! Que bom que você chamou. Como posso ajudar?", autofill_message: { content: pub.mensagem_inicial } } } } : null;
         for (let i = 0; i < anuncios.length; i++) {
           const a = anuncios[i];
-          let hash = a.image_hash;
-          if (!hash) {
-            const { data: arq, error } = await admin.storage.from(BUCKET).download(a.imagem_path);
-            if (error || !arq) throw new Falha(400, "A imagem do anúncio sumiu: proponha de novo");
-            const buf = new Uint8Array(await arq.arrayBuffer());
-            let bin = ""; for (let k = 0; k < buf.length; k += 0x8000) bin += String.fromCharCode(...buf.subarray(k, k + 0x8000));
-            const j = await graph(`act_${p.conta}/adimages`, { bytes: btoa(bin), name: a.imagem_path.split("/").pop() }, "POST");
-            const img: any = Object.values(j?.images ?? {})[0];
-            if (!img?.hash) throw new Falha(502, "A Meta não devolveu a imagem");
-            hash = String(img.hash);
+          const hash = a.image_hash || await subirHash(a.imagem_path);
+          const hashV = a.imagem_path_vertical ? (a.image_hash_vertical || await subirHash(a.imagem_path_vertical)) : null;
+          anuncios[i] = { ...a, image_hash: hash, image_hash_vertical: hashV };
+          const nomeCri = `[EVAH] ${p.nome} · ${i + 1}`;
+          const simples = (bv: boolean) => ({ name: nomeCri, object_story_spec: JSON.stringify({ page_id: pubCfg.pagina, instagram_user_id: pubCfg.instagram,
+            link_data: { message: a.texto, name: a.titulo, image_hash: hash, link: "https://api.whatsapp.com/send", ...(bv && boasVindas ? { page_welcome_message: JSON.stringify(boasVindas) } : {}),
+              call_to_action: { type: "WHATSAPP_MESSAGE", value: bv ? { app_destination: "WHATSAPP" } : { link: "https://api.whatsapp.com/send" } } } }) });
+          const porPosicao = (bv: boolean) => ({ name: nomeCri, object_story_spec: JSON.stringify({ page_id: pubCfg.pagina, instagram_user_id: pubCfg.instagram }),
+            asset_feed_spec: JSON.stringify({
+              images: [{ hash, adlabels: [{ name: "feed" }] }, { hash: hashV, adlabels: [{ name: "vertical" }] }],
+              bodies: [{ text: a.texto }], titles: [{ text: a.titulo }], link_urls: [{ website_url: "https://api.whatsapp.com/send" }],
+              call_to_action_types: ["WHATSAPP_MESSAGE"], ad_formats: ["SINGLE_IMAGE"], optimization_type: "PLACEMENT",
+              ...(bv && boasVindas ? { additional_data: { page_welcome_message: JSON.stringify(boasVindas) } } : {}),
+              asset_customization_rules: [
+                { customization_spec: { publisher_platforms: comWhats ? ["facebook", "instagram", "whatsapp"] : ["facebook", "instagram"], facebook_positions: ["story", "facebook_reels"], instagram_positions: ["story", "reels"], ...(comWhats ? { whatsapp_positions: ["status"] } : {}) },
+                  image_label: { name: "vertical" }, priority: 1 },
+                { customization_spec: { publisher_platforms: ["facebook", "instagram"], facebook_positions: ["feed"], instagram_positions: ["stream", "explore"] },
+                  image_label: { name: "feed" }, priority: 2 }] }) });
+          const tentativas: [string, any][] = [];
+          if (hashV) { if (boasVindas) tentativas.push(["feed 4:5 + stories 9:16, com mensagem pronta", porPosicao(true)]); tentativas.push(["feed 4:5 + stories 9:16", porPosicao(false)]); }
+          if (boasVindas) tentativas.push(["uma arte só, com mensagem pronta", simples(true)]);
+          tentativas.push(["uma arte só", simples(false)]);
+          let cri: any = null, usado = "";
+          for (const [rot, corpo] of tentativas) {
+            try { cri = await graph(`act_${p.conta}/adcreatives`, corpo, "POST"); usado = rot; break; }
+            catch (e) { console.warn("criativo", rot, (e as Error).message); meta.recusas.push(`${rot}: ${(e as Error).message}`.slice(0, 300)); }
           }
-          anuncios[i] = { ...a, image_hash: hash };
-          const cri = await graph(`act_${p.conta}/adcreatives`, { name: `[EVAH] ${p.nome} · ${i + 1}`, object_story_spec: JSON.stringify({
-            page_id: pubCfg.pagina, instagram_user_id: pubCfg.instagram,
-            link_data: { message: a.texto, name: a.titulo, image_hash: hash, link: "https://api.whatsapp.com/send",
-              call_to_action: { type: "WHATSAPP_MESSAGE", value: { link: "https://api.whatsapp.com/send" } } } }) }, "POST");
+          if (!cri) throw new Falha(502, "A Meta recusou o criativo do anúncio " + (i + 1));
+          if (usado !== tentativas[0][0]) meta.avisos.push(`Anúncio ${i + 1}: a Meta aceitou só "${usado}"`);
           const ad = await graph(`act_${p.conta}/ads`, { name: `[EVAH] ${p.nome} · ${i + 1}`, adset_id: conj.id, status: "ACTIVE", creative: JSON.stringify({ creative_id: cri.id }) }, "POST");
-          meta.ads.push({ ad_id: ad.id, creative_id: cri.id });
+          meta.ads.push({ ad_id: ad.id, creative_id: cri.id, formato: usado });
         }
       } catch (e) {
         const msg = (e as Error).message;
