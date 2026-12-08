@@ -194,17 +194,22 @@ class MetaSim:
                                      {'campanha_id': '2', 'campanha': 'Capilar masculino', 'conta': '425016453817246', 'gasto': 220.2, 'impressoes': 30000, 'cliques': 80, 'conversas': 16, 'ativa': True, 'custo_conversa': 13.76, 'ctr': 0.0027, 'avisos': ['custo por conversa R$ 13,76, bem acima da média (R$ 8,53)', 'poucos cliques para tanta gente vendo: vale trocar o criativo']}]})
         if a == 'propostas':
             return ok({'propostas': self.propostas, 'teto_diario': self.teto, 'parado': False, 'publica': True})
+        if a == 'contas':
+            return ok({'contas': [{'conta': '425016453817246', 'nome': 'Piloto', 'piloto': True, 'teto_diario': 50, 'teto_mensal': 1500, 'conta_inteira': True},
+                                  {'conta': '1760944381278441', 'nome': 'AD-2025-EMAGRECENTRO-NEW-ANDROMEDA', 'piloto': False, 'teto_diario': 100, 'teto_mensal': 3100, 'conta_inteira': True}]})
         if a == 'publicos':
             return ok({'conta': '425016453817246', 'erro_meta': None, 'publicos': [{'id': '120200000000001', 'nome': '[EVAH] Clientes da casa (ativas)', 'tipo': 'CUSTOM', 'tamanho_min': 1000, 'tamanho_max': 1200, 'da_evah': True}]})
         if a == 'publico_previa':
             return ok({'grupo': b['grupo'], 'rotulo': 'Clientes da casa (ativas)', 'contatos': 251, 'com_email': 120})
         if a == 'publico_clientes':
             if b.get('confirmo_privacidade') is not True: return falha('Confirme o aviso de privacidade')
+            if not b.get('conta'): return falha('Escolha em qual conta de anúncios')
             return ok({'publico': {'id': '120200000000002', 'nome': '[EVAH] Clientes da casa (ativas)', 'enviados': 251}, 'semelhante': {'id': '120200000000003'} if b.get('semelhante') else None,
                        'aviso': None, 'nota': 'A Meta leva algumas horas para cruzar a lista.'})
         if a == 'proposta_nova':
             if b.get('orcamento_diario', 0) > self.teto: return falha('A verba passa do teto diário')
             if not b.get('anuncios'): return falha('Escolha pelo menos uma peça aprovada')
+            if not b.get('conta'): return falha('Escolha em qual conta de anúncios')
             for x in b['anuncios']:
                 assert base64.b64decode(x['png_base64'])[:4] == b'\x89PNG'
                 if x.get('png_base64_vertical'): assert base64.b64decode(x['png_base64_vertical'])[:4] == b'\x89PNG'
