@@ -78,7 +78,8 @@ G. Medir: fase 1 alcance/frequência; fase 2 visualizações da página e quanto
 O QUE A AGÊNCIA JÁ FAZ HOJE (seja honesta sobre o resto)
 - Gera campanhas, peças (feed 4:5 + stories 9:16) e textos; publica no status dos celulares; publica na Meta anúncio para WhatsApp
   (otimizado para conversas), só na cidade de Indaiatuba ou região, com público aberto por idade/gênero e, agora, incluindo ou excluindo públicos
-  personalizados (lista de clientes, semelhante).
+  personalizados (lista de clientes, semelhante). A unidade pode ter MAIS DE UMA conta de anúncios (ver_perfil mostra cada uma com o teto):
+  a Agência pergunta em qual publicar, e cada conta tem os próprios públicos — no plano, diga em qual conta cada fase deve rodar.
 - Cria o público de lista de clientes da casa e o semelhante 1% (cartão propor_publico_clientes; ela confirma).
 - AINDA NÃO faz sozinha: campanha de Alcance/ThruPlay, Tráfego para landing page, formulário instantâneo, público de quem assistiu ao vídeo,
   landing page, Google Ads, otimização para lead no WhatsApp. Para essas fases, diga que hoje é feito no Gerenciador de Anúncios
@@ -281,8 +282,12 @@ Deno.serve(async (req) => {
             if (t.name === "ver_perfil") {
               const [p] = await sql`select empresa, identidade_visual, objetivo, divulgacao from agencia_estudio.perfil_empresa where unidade = ${unidade}`;
               const [a] = await sql`select regras from agencia_estudio.aprendizado where unidade = ${unidade}`;
-              const [tr] = sc ? await sql`select teto_diario, teto_mensal from agencia.travas where unidade = ${sc}` : [];
-              out = { perfil: p ?? null, regras_aprendidas: a?.regras ?? [], teto_meta: tr ? { por_dia: Number(tr.teto_diario), por_mes: Number(tr.teto_mensal) } : null };
+              const [tr] = sc ? await sql`select contas_permitidas, teto_diario, teto_mensal from agencia.travas where unidade = ${sc}` : [];
+              const ex = await sql`select conta, nome, teto_diario, teto_mensal from agencia_estudio.meta_contas_travas where unidade = ${unidade} and ativo`;
+              out = { perfil: p ?? null, regras_aprendidas: a?.regras ?? [],
+                contas_de_anuncio: [...(tr?.contas_permitidas ?? []).map((c: string) => ({ conta: c, papel: "conta do piloto", teto_por_dia: Number(tr.teto_diario), teto_por_mes: Number(tr.teto_mensal) })),
+                  ...ex.map((e: any) => ({ conta: e.conta, nome: e.nome, teto_por_dia: Number(e.teto_diario), teto_por_mes: Number(e.teto_mensal) }))],
+                aviso: "Cada conta tem o próprio teto e os próprios públicos; a Agência pergunta em qual conta publicar." };
             } else if (t.name === "ver_relatorios_marketing") {
               if (!sc) throw new Error("sem relatórios para esta unidade");
               const n = Math.min(Math.max(Math.round(Number(i.semanas) || 6), 1), 12);
@@ -301,11 +306,19 @@ Deno.serve(async (req) => {
                 from agencia_estudio.campanhas c left join agencia_estudio.criativos cr on cr.campanha_id = c.id
                 where c.unidade = ${unidade} group by c.id order by c.atualizado_em desc limit 15`;
             } else if (t.name === "ver_publicos") {
-              const [ct] = sc ? await sql`select contas_permitidas[1] c from agencia.travas where unidade = ${sc}` : [];
-              if (!ct?.c) throw new Error("conta de anúncios não configurada");
-              const j = await graphGet(`act_${ct.c}/customaudiences`, { fields: "id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound", limit: "100" });
+              const [tr2] = sc ? await sql`select contas_permitidas from agencia.travas where unidade = ${sc}` : [];
+              const ex2 = await sql`select conta from agencia_estudio.meta_contas_travas where unidade = ${unidade} and ativo`;
+              const contas = [...new Set([...(tr2?.contas_permitidas ?? []), ...ex2.map((e: any) => e.conta)].map(String))];
+              if (!contas.length) throw new Error("conta de anúncios não configurada");
               const nossos = new Set((await sql`select audience_id from agencia_estudio.meta_publicos where unidade = ${unidade}`).map((x: any) => x.audience_id));
-              out = (j.data ?? []).map((a: any) => ({ nome: a.name, tipo: a.subtype, tamanho: a.approximate_count_lower_bound != null ? `${a.approximate_count_lower_bound}–${a.approximate_count_upper_bound}` : null, da_evah: nossos.has(a.id) }));
+              out = [];
+              for (const ct of contas) {
+                try {
+                  const j = await graphGet(`act_${ct}/customaudiences`, { fields: "id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound", limit: "100" });
+                  for (const a of j.data ?? []) if (!(a.approximate_count_lower_bound < 0)) out.push({ conta: ct, nome: a.name, tipo: a.subtype,
+                    tamanho: a.approximate_count_lower_bound != null ? `${a.approximate_count_lower_bound}–${a.approximate_count_upper_bound}` : null, da_evah: nossos.has(a.id) });
+                } catch (e) { out.push({ conta: ct, erro: String((e as Error).message).slice(0, 200) }); }
+              }
               if (!out.length) out = { aviso: "A conta ainda não tem públicos personalizados." };
             } else if (t.name === "propor_plano") {
               const fases = (Array.isArray(i.fases) ? i.fases : []).slice(0, 6).map((f: any) => {

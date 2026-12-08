@@ -25,6 +25,10 @@
 //   publico_clientes {grupo, nome?, semelhante?, confirmo_privacidade:true} → cria o público de lista na Meta e envia os contatos
 //       (telefone e e-mail embaralhados em SHA-256 aqui, a Meta nunca recebe o dado aberto); semelhante = cria também o público semelhante 1% Brasil.
 //   proposta_nova aceita incluir:[audience_id] e excluir:[audience_id] (só públicos da conta da unidade).
+// CONTAS (07/12/2026, Ana: "como tenho 2 contas de anúncio, o ideal é ele perguntar em qual colocar"):
+//   a conta do piloto (agencia.travas.contas_permitidas, a mesma da Evah Marketing) + contas extras de agencia_estudio.meta_contas_travas,
+//   cada uma com o próprio teto (Andromeda: R$ 100/dia). contas → lista; situacao/publicos aceitam {conta}; proposta_nova e publico_clientes EXIGEM {conta}
+//   quando há mais de uma. A trava da conta do piloto continua sendo agencia.checar_acao; a das extras é a mesma regra, aqui, com o teto da conta.
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import postgres from "npm:postgres@3.4.4";
 
@@ -79,6 +83,13 @@ Deno.serve(async (req) => {
     const sc = String(mc.evah_unidade);
     if (!/^[a-z_]{3,30}$/.test(sc)) throw new Falha(500, "Configuração inválida.");
     const [tr] = await sql`select * from agencia.travas where unidade = ${sc}`;
+    const extras = await sql`select conta, nome, teto_diario, teto_mensal, conta_inteira from agencia_estudio.meta_contas_travas where unidade = ${unidade} and ativo`;
+    const piloto: string[] = (tr?.contas_permitidas ?? []).map(String);
+    const contasTodas = () => [
+      ...piloto.map((c) => ({ conta: c, nome: null as string | null, piloto: true, teto_diario: Number(tr.teto_diario), teto_mensal: Number(tr.teto_mensal), conta_inteira: true })),
+      ...extras.filter((e: any) => !piloto.includes(String(e.conta))).map((e: any) => ({ conta: String(e.conta), nome: e.nome as string | null, piloto: false,
+        teto_diario: Number(e.teto_diario), teto_mensal: Number(e.teto_mensal), conta_inteira: !!e.conta_inteira }))];
+    const contaInfo = (c: unknown) => contasTodas().find((x) => x.conta === String(c ?? "").replace("act_", ""));
 
     async function tokenMeta() {
       const [c] = await sql`select dash.get_meta_token(c."locationID") as t from public.clinicas c where c.shcema = ${sc} limit 1`;
@@ -103,13 +114,53 @@ Deno.serve(async (req) => {
     }
     async function situacaoConta(conta: string) {
       const f = JSON.stringify([{ field: "effective_status", operator: "IN", value: ["ACTIVE"] }]);
-      const camps = (await graph(`act_${conta}/campaigns`, { fields: "id,name,daily_budget", filtering: f, limit: "200" })).data ?? [];
-      const conjs = (await graph(`act_${conta}/adsets`, { fields: "id,daily_budget", filtering: f, limit: "200" })).data ?? [];
+      const soEvah = contaInfo(conta)?.conta_inteira === false; // teto só das campanhas [EVAH] nesta conta
+      let camps = (await graph(`act_${conta}/campaigns`, { fields: "id,name,daily_budget", filtering: f, limit: "200" })).data ?? [];
+      let conjs = (await graph(`act_${conta}/adsets`, { fields: "id,daily_budget,campaign{name}", filtering: f, limit: "200" })).data ?? [];
+      if (soEvah) { camps = camps.filter((c: any) => String(c.name).startsWith("[EVAH]")); conjs = conjs.filter((c: any) => String(c.campaign?.name ?? "").startsWith("[EVAH]")); }
       const orc = camps.reduce((a: number, c: any) => a + Number(c.daily_budget || 0), 0) + conjs.reduce((a: number, c: any) => a + Number(c.daily_budget || 0), 0);
       return { campanhas: camps.map((c: any) => ({ id: c.id, nome: c.name, diario: c.daily_budget ? Number(c.daily_budget) / 100 : null })), orcamento_diario: orc / 100 };
     }
     const travas = () => { if (!tr) throw new Falha(500, "Travas não configuradas para esta unidade."); return tr; };
     const conta = () => travas().contas_permitidas[0] as string;
+    const contaEscolhida = (v: unknown, obrigatoria: boolean) => {
+      if (v == null || v === "") {
+        if (obrigatoria && contasTodas().length > 1) throw new Falha(400, "Escolha em qual conta de anúncios");
+        return conta();
+      }
+      const i = contaInfo(v);
+      if (!i) throw new Falha(400, "Essa conta não está liberada para a Evah");
+      return i.conta;
+    };
+    // Mesma regra de agencia.checar_acao; para a conta do piloto usa a própria função, para as extras aplica o teto da conta.
+    async function checar(ct: string, tipo: string, orcAtivo: number, delta: number): Promise<any> {
+      const i = contaInfo(ct);
+      if (!i) return { ok: false, motivo: "Essa conta não está liberada para a Evah" };
+      if (i.piloto) { const [c] = await sql`select agencia.checar_acao(${sc}, ${ct}, ${tipo}, ${orcAtivo}, ${delta}) as r`; return c.r; }
+      if (tipo === "pausar") return { ok: true };
+      if (travas().parado) return { ok: false, motivo: "Botão de parar tudo está ligado" };
+      const [n] = await sql`select count(*)::int n from agencia.acoes where unidade = ${sc} and status = 'executada'
+        and tipo in ('ativar','orcamento','criar_campanha') and (criado_em at time zone ${TZ})::date = (now() at time zone ${TZ})::date`;
+      if (n.n >= travas().max_mudancas_dia) return { ok: false, motivo: `Limite de ${travas().max_mudancas_dia} mudanças por dia atingido` };
+      const novo = (Number(orcAtivo) || 0) + Math.max(Number(delta) || 0, 0);
+      if (novo > i.teto_diario) return { ok: false, motivo: `Passaria do teto diário desta conta: ${brl(novo)} por dia (teto ${brl(i.teto_diario)})` };
+      const [g] = await sql.unsafe(`select coalesce(sum(spend), 0)::float m,
+          ((date_trunc('month', (now() at time zone '${TZ}')) + interval '1 month')::date - (now() at time zone '${TZ}')::date)::int dias
+        from ${sc}.meta_anuncios_diario where ad_account_id in ($1, $2) and dia >= date_trunc('month', (now() at time zone '${TZ}'))::date
+        ${i.conta_inteira ? "" : `and ad_id in (select ad_id from ${sc}.meta_anuncios where campaign_name like '[EVAH]%')`}`, [ct, "act_" + ct]);
+      const proj = g.m + novo * g.dias;
+      if (proj > i.teto_mensal) return { ok: false, motivo: `Passaria do teto do mês desta conta: gasto ${brl(g.m)} + ${brl(novo)} por dia até o fim do mês = ${brl(proj)} (teto ${brl(i.teto_mensal)})` };
+      return { ok: true, orcamento_novo: novo, projecao_mes: Math.round(proj * 100) / 100, mudancas_hoje: n.n };
+    }
+    async function listaContas() {
+      const out = [];
+      for (const c of contasTodas()) {
+        let nome = c.nome;
+        if (!nome) { try { nome = (await graph(`act_${c.conta}`, { fields: "name" })).name ?? null; } catch { /* segue sem nome */ } }
+        out.push({ conta: c.conta, nome: nome || `Conta ${c.conta}`, piloto: c.piloto, teto_diario: c.teto_diario, teto_mensal: c.teto_mensal, conta_inteira: c.conta_inteira });
+      }
+      return out;
+    }
     async function proposta(id: unknown) {
       if (typeof id !== "string" || !UUID.test(id)) throw new Falha(400, "Proposta inválida");
       const [p] = await sql`select * from agencia.propostas where id = ${id} and unidade = ${sc}`;
@@ -133,15 +184,17 @@ Deno.serve(async (req) => {
     const acao = String(b?.acao ?? "");
 
     if (acao === "situacao") {
-      const t = travas(), ct = conta();
+      const t = travas(), ct = contaEscolhida(b.conta, false), ci = contaInfo(ct)!;
       const [g] = await sql.unsafe(`select coalesce(sum(spend) filter (where dia = (now() at time zone '${TZ}')::date), 0)::float hoje,
           coalesce(sum(spend) filter (where dia >= date_trunc('month', (now() at time zone '${TZ}'))::date), 0)::float mes
         from ${sc}.meta_anuncios_diario where ad_account_id in ($1, $2)`, [ct, "act_" + ct]);
       let ao_vivo: any = null, erro_meta: string | null = null;
       try { ao_vivo = await situacaoConta(ct); } catch (e) { erro_meta = (e as Error).message; }
-      return reply(200, { conta: ct, teto_diario: Number(t.teto_diario), teto_mensal: Number(t.teto_mensal), max_mudancas_dia: t.max_mudancas_dia,
-        parado: t.parado, gasto: g, ao_vivo, erro_meta, publica: !!PUBLICACAO[sc] });
+      return reply(200, { conta: ct, teto_diario: ci.teto_diario, teto_mensal: ci.teto_mensal, conta_inteira: ci.conta_inteira, max_mudancas_dia: t.max_mudancas_dia,
+        parado: t.parado, gasto: g, ao_vivo, erro_meta, publica: !!PUBLICACAO[sc], contas: await listaContas() });
     }
+
+    if (acao === "contas") return reply(200, { contas: await listaContas() });
 
     if (acao === "numeros") {
       const de = DATA.test(String(b.de ?? "")) ? String(b.de) : null, ate = DATA.test(String(b.ate ?? "")) ? String(b.ate) : null;
@@ -177,9 +230,10 @@ Deno.serve(async (req) => {
       if (!PUBLICACAO[sc]) throw new Falha(400, "Publicação ainda não configurada para esta unidade.");
       const nome = String(b.nome ?? "").trim().slice(0, 120);
       if (!nome) throw new Falha(400, "Dê um nome para a campanha");
+      const ct = contaEscolhida(b.conta, true), ci = contaInfo(ct)!;
       const orc = Math.round(Number(b.orcamento_diario) * 100) / 100;
       if (!(orc >= 6)) throw new Falha(400, "Verba mínima de R$ 6 por dia");
-      if (orc > Number(t.teto_diario)) throw new Falha(400, `A verba passa do teto diário de ${brl(t.teto_diario)}`);
+      if (orc > ci.teto_diario) throw new Falha(400, `A verba passa do teto diário desta conta (${brl(ci.teto_diario)})`);
       const lista = (Array.isArray(b.anuncios) ? b.anuncios : []).slice(0, MAX_ANUNCIOS);
       if (!lista.length) throw new Falha(400, "Escolha pelo menos uma peça aprovada");
       const anuncios: any[] = [];
@@ -201,13 +255,13 @@ Deno.serve(async (req) => {
       }
       const pub = publico(b);
       if (pub.incluir.length || pub.excluir.length) {
-        const daConta = new Set(((await graph(`act_${conta()}/customaudiences`, { fields: "id", limit: "500" })).data ?? []).map((a: any) => String(a.id)));
+        const daConta = new Set(((await graph(`act_${ct}/customaudiences`, { fields: "id", limit: "500" })).data ?? []).map((a: any) => String(a.id)));
         const fora = [...pub.incluir, ...pub.excluir].filter((id: string) => !daConta.has(id));
         if (fora.length) throw new Falha(400, "Algum público escolhido não é desta conta de anúncios.");
       }
       const justificativa = typeof b.campanha_id === "string" && UUID.test(b.campanha_id) ? `Peças da campanha da Evah Agência ${b.campanha_id}` : null;
       const [p] = await sql`insert into agencia.propostas (unidade, conta, nome, objetivo, justificativa, orcamento_diario, publico, anuncios, criado_por, usuario_id)
-        values (${sc}, ${conta()}, ${nome}, ${b.objetivo ? String(b.objetivo).slice(0, 1000) : null}, ${justificativa}, ${orc}, ${sql.json(pub)}, ${sql.json(anuncios)}, 'agencia', ${eu}) returning *`;
+        values (${sc}, ${ct}, ${nome}, ${b.objetivo ? String(b.objetivo).slice(0, 1000) : null}, ${justificativa}, ${orc}, ${sql.json(pub)}, ${sql.json(anuncios)}, 'agencia', ${eu}) returning *`;
       return reply(200, { proposta: await comImagens(p) });
     }
 
@@ -222,10 +276,11 @@ Deno.serve(async (req) => {
       const p = await proposta(b.id), t = travas(), pubCfg = PUBLICACAO[sc];
       if (!pubCfg) throw new Falha(400, "Publicação ainda não configurada para esta unidade.");
       if (!["aguardando", "erro"].includes(p.status)) throw new Falha(400, p.status === "recusada" ? "Essa proposta foi recusada" : "Essa campanha já foi criada");
-      if (!t.contas_permitidas.includes(p.conta)) throw new Falha(400, "Conta fora do piloto: a Evah não mexe nela");
+      const pci = contaInfo(p.conta);
+      if (!pci) throw new Falha(400, "Essa conta não está liberada para a Evah");
       if (t.parado) throw new Falha(400, "O parar tudo está ligado. Desligue na Evah Marketing (aba Segurança) para criar campanhas.");
-      if (Number(p.orcamento_diario) > Number(t.teto_diario)) throw new Falha(400, `A verba passa do teto diário de ${brl(t.teto_diario)}`);
-      const [chk] = await sql`select agencia.checar_acao(${sc}, ${p.conta}, 'criar_campanha', 0, 0) as r`;
+      if (Number(p.orcamento_diario) > pci.teto_diario) throw new Falha(400, `A verba passa do teto diário desta conta (${brl(pci.teto_diario)})`);
+      const chk = { r: await checar(p.conta, "criar_campanha", 0, 0) };
       if (!chk.r?.ok) throw new Falha(400, chk.r?.motivo ?? "Barrado pela trava");
       const sem = (p.anuncios ?? []).findIndex((a: any) => !a.imagem_path);
       if (sem >= 0) throw new Falha(400, `Falta a imagem do anúncio ${sem + 1}`);
@@ -325,7 +380,7 @@ Deno.serve(async (req) => {
       const p = await proposta(b.id);
       if (!["publicada", "pausada"].includes(p.status) || !p.meta?.campaign_id) throw new Falha(400, "Aprove a campanha antes de ativar");
       const s = await situacaoConta(p.conta);
-      const [c] = await sql`select agencia.checar_acao(${sc}, ${p.conta}, 'ativar', ${s.orcamento_diario}, ${Number(p.orcamento_diario)}) as r`;
+      const c = { r: await checar(p.conta, "ativar", s.orcamento_diario, Number(p.orcamento_diario)) };
       if (!c.r?.ok) {
         await sql`insert into agencia.acoes (unidade, conta, tipo, alvo_tipo, alvo_id, alvo_nome, status, motivo, pedido_por, usuario_id, delta_diario)
           values (${sc}, ${p.conta}, 'ativar', 'campanha', ${p.meta.campaign_id}, ${p.nome}, 'bloqueada', ${c.r?.motivo ?? "Trava"}, 'agencia', ${eu}, ${Number(p.orcamento_diario)})`;
@@ -367,7 +422,7 @@ Deno.serve(async (req) => {
     const sha = async (v: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)))].map((x) => x.toString(16).padStart(2, "0")).join("");
 
     if (acao === "publicos") {
-      const ct = conta();
+      const ct = contaEscolhida(b.conta, false);
       let meta: any[] = [], erro_meta: string | null = null;
       try {
         meta = (await graph(`act_${ct}/customaudiences`, { fields: "id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound,operation_status,time_created", limit: "200" })).data ?? [];
@@ -387,7 +442,7 @@ Deno.serve(async (req) => {
 
     if (acao === "publico_clientes") {
       if (b.confirmo_privacidade !== true) throw new Falha(400, "Confirme que o aviso de privacidade da clínica prevê o uso dos contatos para anúncios.");
-      const g = String(b.grupo ?? ""), ct = conta();
+      const g = String(b.grupo ?? ""), ct = contaEscolhida(b.conta, true);
       const lista = await contatosDoGrupo(g);
       if (lista.length < 100) throw new Falha(400, "A Meta precisa de pelo menos 100 contatos para formar um público.");
       const nome = (String(b.nome ?? "").trim() || `[EVAH] ${GRUPOS[g].rotulo}`).slice(0, 100);

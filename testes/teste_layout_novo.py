@@ -194,12 +194,15 @@ with sync_playwright() as p:
         pg.click('#mediaStage button:has-text("Escrever com a Evah")'); pg.wait_for_function("document.querySelector('#mediaStage .meta-textos textarea').value.startsWith('Aquela')")
         assert pg.input_value('#mediaStage input[type=number] >> nth=1') == '40'
         pg.fill('#mediaStage input[type=number] >> nth=0', '25'); pg.dispatch_event('#mediaStage input[type=number] >> nth=0', 'change')
+        pg.wait_for_selector('#mediaStage .meta-form select >> nth=0 >> option:has-text("ANDROMEDA")', state='attached')
+        pg.select_option('#mediaStage .meta-form select >> nth=0', '1760944381278441')
         pg.wait_for_selector('#mediaStage select option:has-text("[EVAH] Clientes da casa")', state='attached')
-        pg.select_option('#mediaStage .meta-form select >> nth=3', '120200000000001')
+        pg.select_option('#mediaStage .meta-form select >> nth=4', '120200000000001')
         pg.wait_for_timeout(300); foto(pg, '9b-publicar-pronto')
         pg.click('#mediaStage button:has-text("Criar na Meta (pausada)")'); pg.wait_for_selector('#mediaStage article.camp:has-text("Criada pausada")')
         nova = [c for c in MS.chamadas if c[0] == 'proposta_nova'][-1][1]
-        assert nova['excluir'] == ['120200000000001'] and nova['incluir'] == [], (nova['incluir'], nova['excluir'])
+        assert nova['excluir'] == ['120200000000001'] and nova['incluir'] == [] and nova['conta'] == '1760944381278441', (nova['incluir'], nova['excluir'], nova.get('conta'))
+        assert any(c[0] == 'situacao' and c[1].get('conta') == '1760944381278441' for c in MS.chamadas)
         assert nova['orcamento_diario'] == 25 and len(nova['anuncios']) == 1 and nova['anuncios'][0]['titulo'] == 'Gordura localizada tem saída' and nova['campanha_id'], nova
         assert nova.get('local') == 'cidade' and nova['anuncios'][0]['png_base64_vertical'] and nova['idade_min'] == 40 and nova['anuncios'][0]['mensagem_inicial'].startswith('Oi! Vi o anúncio da gordura'), {k: v for k, v in nova.items() if k != 'anuncios'}
         import base64 as _b, struct as _s
@@ -330,10 +333,14 @@ with sync_playwright() as p:
         pg.click('#ecMsgs .ec-card button:has-text("Criar o público na Meta")'); pg.wait_for_timeout(300)
         assert not any(c[0] == 'publico_clientes' for c in MS.chamadas), 'criou sem confirmar privacidade'
         pg.check('#ecMsgs .ec-card label:has-text("LGPD") input')
+        pg.click('#ecMsgs .ec-card button:has-text("Criar o público na Meta")'); pg.wait_for_timeout(300)
+        assert not any(c[0] == 'publico_clientes' for c in MS.chamadas), 'criou sem escolher a conta'
+        pg.wait_for_selector('#ecMsgs .ec-card select option:has-text("ANDROMEDA")', state='attached')
+        pg.select_option('#ecMsgs .ec-card select', '1760944381278441')
         pg.click('#ecMsgs .ec-card button:has-text("Criar o público na Meta")')
         pg.wait_for_selector('#ecMsgs .ec-sistema:has-text("Público criado")')
         pc = [c[1] for c in MS.chamadas if c[0] == 'publico_clientes'][-1]
-        assert pc['grupo'] == 'clientes' and pc['semelhante'] is True and pc['confirmo_privacidade'] is True, pc
+        assert pc['grupo'] == 'clientes' and pc['semelhante'] is True and pc['confirmo_privacidade'] is True and pc['conta'] == '1760944381278441', pc
         pg.click('#ecMsgs .ec-fase button:has-text("Criar esta campanha na Agência")')
         pg.wait_for_selector('#ecMsgs button:has-text("Abrir a campanha")', timeout=20000)
         assert len(est.campanhas) == n0 + 1 and pg.evaluate("current.brief.request").startswith('Campanha para quem usou caneta')
